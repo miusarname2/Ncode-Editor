@@ -6,7 +6,7 @@ use crate::templates::PlatformTab;
 use crate::views::ide::workspace;
 use crate::views::{clone_dialog, project_wizard, welcome};
 use iced::widget::{mouse_area, text_editor};
-use iced::{window, Element, Task};
+use iced::{mouse, window, Element, Event, Size, Subscription, Task};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -178,6 +178,19 @@ pub enum IdeTab {
     BuildRules,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitterKind {
+    Sidebar,
+    EditorCanvas,
+}
+
+fn should_show_canvas(file_name: &str, content: &str) -> bool {
+    file_name.ends_with(".swift")
+        && (content.contains("import SwiftUI")
+            || content.contains("#Preview")
+            || content.contains("PreviewProvider"))
+}
+
 pub struct IdeState {
     pub project_name: String,
     pub project_path: Option<PathBuf>,
@@ -192,6 +205,11 @@ pub struct IdeState {
     pub file_tree: Vec<FileNode>,
     pub sidebar_filter: String,
     pub sidebar_visible: bool,
+    pub canvas_visible: bool,
+    pub sidebar_width: f32,
+    pub editor_ratio: f32,
+    pub dragging_splitter: Option<SplitterKind>,
+    pub window_size: Size,
     pub active_navigator_tab: usize,
     pub git_branch: String,
     pub build_status: String,
@@ -245,6 +263,8 @@ impl IdeState {
                 )
             };
 
+        let canvas_visible = should_show_canvas(&current_file_name, &loaded_code);
+
         Self {
             project_name: project_name.to_string(),
             project_path,
@@ -259,6 +279,11 @@ impl IdeState {
             file_tree,
             sidebar_filter: String::new(),
             sidebar_visible: true,
+            canvas_visible,
+            sidebar_width: 240.0,
+            editor_ratio: 0.56,
+            dragging_splitter: None,
+            window_size: Size::new(960.0, 600.0),
             active_navigator_tab: 0,
             git_branch,
             build_status: "Ready".into(),
@@ -296,8 +321,10 @@ impl IdeState {
         }
 
         if let Ok(content) = std::fs::read_to_string(&path) {
+            self.canvas_visible = should_show_canvas(&self.current_file_name, &content);
             self.editor_content = text_editor::Content::with_text(&content);
         } else {
+            self.canvas_visible = false;
             self.editor_content = text_editor::Content::with_text("// Binary or unreadable file");
         }
         self.has_unsaved_changes = false;
@@ -368,6 +395,7 @@ impl IdeState {
             IdeItem::ItemSwift => "//\n// Item.swift\n//\n\nimport Foundation\nimport SwiftData\n\n@Model\nfinal class Item {\n    var timestamp: Date\n    init(timestamp: Date) {\n        self.timestamp = timestamp\n    }\n}\n".to_string(),
             IdeItem::ProjectRoot => String::new(),
         };
+        self.canvas_visible = should_show_canvas(&self.current_file_name, &fallback);
         self.editor_content = text_editor::Content::with_text(&fallback);
         self.has_unsaved_changes = false;
     }
@@ -529,6 +557,9 @@ pub enum Message {
     // IDE flow
     IdeBackToWelcome,
     IdeToggleSidebar,
+    IdeToggleCanvas,
+    IdeStartDragSplitter(SplitterKind),
+    EventOccurred(Event),
     IdeNavigatorTab(usize),
     IdeFilterChanged(String),
     IdeToggleFolder(PathBuf),
@@ -778,6 +809,41 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::IdeToggleSidebar => {
             state.ide.sidebar_visible = !state.ide.sidebar_visible;
         }
+        Message::IdeToggleCanvas => {
+            state.ide.canvas_visible = !state.ide.canvas_visible;
+        }
+        Message::IdeStartDragSplitter(kind) => {
+            state.ide.dragging_splitter = Some(kind);
+        }
+        Message::EventOccurred(event) => match event {
+            Event::Window(window::Event::Resized(size)) => {
+                state.ide.window_size = size;
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Some(kind) = state.ide.dragging_splitter {
+                    match kind {
+                        SplitterKind::Sidebar => {
+                            let max_w = (state.ide.window_size.width * 0.45).max(260.0);
+                            state.ide.sidebar_width = position.x.clamp(160.0, max_w);
+                        }
+                        SplitterKind::EditorCanvas => {
+                            let left_offset = if state.ide.sidebar_visible {
+                                state.ide.sidebar_width + 4.0
+                            } else {
+                                0.0
+                            };
+                            let avail = (state.ide.window_size.width - left_offset).max(320.0);
+                            let rel_x = position.x - left_offset;
+                            state.ide.editor_ratio = (rel_x / avail).clamp(0.28, 0.82);
+                        }
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.ide.dragging_splitter = None;
+            }
+            _ => {}
+        }
         Message::IdeNavigatorTab(idx) => {
             state.ide.active_navigator_tab = idx;
         }
@@ -837,6 +903,10 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     }
 
     Task::none()
+}
+
+pub fn subscription(_state: &State) -> Subscription<Message> {
+    iced::event::listen().map(Message::EventOccurred)
 }
 
 pub fn view(state: &State) -> Element<'_, Message> {

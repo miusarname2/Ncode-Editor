@@ -220,5 +220,39 @@ pub const ICON_NAV_REPORT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/s
   <line x1="5" y1="10.9" x2="9" y2="10.9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
 </svg>"##;
 
+pub const ICON_PLAY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path d="M4.2 2.6 C4.2 2.1 4.8 1.8 5.2 2.1 L13.4 7.3 C13.8 7.6 13.8 8.4 13.4 8.7 L5.2 13.9 C4.8 14.2 4.2 13.9 4.2 13.4 Z" fill="currentColor"/>
+</svg>"##;
+
+pub const ICON_STOP_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <rect x="3" y="3" width="10" height="10" rx="2.2" fill="currentColor"/>
+</svg>"##;
+
+pub const ICON_CHEVRON_LEFT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path d="M10.2 3.2 L5.4 8 L10.2 12.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_PIN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path d="M9.8 2.2 L13.8 6.2 L12.4 7.6 L11.4 6.6 L8.6 9.4 L9.4 11.4 L8.2 12.6 L5.6 10 L2.6 13 L2.2 13.4 L2.6 13 L5.6 10 L3 7.4 L4.2 6.2 L6.2 7 L9 4.2 L8 3.2 Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_CANVAS_TOGGLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 16">
+  <rect x="1.5" y="2" width="15" height="12" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <line x1="11.5" y1="2" x2="11.5" y2="14" stroke="currentColor" stroke-width="1.3"/>
+</svg>"##;
+
+pub const ICON_SWIFT_BIRD_WHITE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M14.8 11.4 C15.4 10.1 15.6 8.3 14.8 6.4 C14.1 4.8 12.8 3.6 11.4 2.8 C12.4 4.3 12.8 6.2 12.1 7.8 C10.4 6.4 8.2 4.7 6.3 2.9 C7.2 4.8 8.7 6.6 10.1 7.9 C7.9 6.8 5.5 5.2 3.8 3.4 C4.7 5.5 6.8 7.8 9.2 9.4 C6.9 9.7 4.7 9.1 2.9 7.8 C4.1 10.2 6.8 12.4 10.1 12.6 C11.5 12.7 12.8 12.4 13.8 11.9 C14.5 12.3 15.3 13 15.8 13.8 C16.1 12.8 15.6 11.9 14.8 11.4 Z" fill="#FFFFFF"/>
+</svg>"##;
+
+pub const ICON_MAC_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 16">
+  <rect x="2.5" y="2" width="13" height="9" rx="1.5" fill="none" stroke="#48A4FF" stroke-width="1.3"/>
+  <line x1="1" y1="12.5" x2="17" y2="12.5" stroke="#48A4FF" stroke-width="1.6" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_VISION_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 14">
+  <path d="M2 5.5 C2 3.5 4.5 2.5 9 2.5 C13.5 2.5 16 3.5 16 5.5 L16 8.5 C16 10.2 14.2 11.2 12.2 11.2 C10.8 11.2 10.1 10 9 10 C7.9 10 7.2 11.2 5.8 11.2 C3.8 11.2 2 10.2 2 8.5 Z" fill="none" stroke="#48A4FF" stroke-width="1.3"/>
+</svg>"##;
+
 
 

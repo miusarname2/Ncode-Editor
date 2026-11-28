@@ -5,14 +5,16 @@
 //!     * If project root is clicked -> Project Settings (General tab, Supported Destinations, Minimum Deployments, Identity, etc.)
 //!     * If code file (ContentView.swift, etc.) is clicked -> Professional Code Editor with gutter, line numbers, active cursor indicator, syntax highlighting + Live iPhone 15 Pro simulator preview.
 
-use crate::app::{FileNode, IdeItem, IdeTab, Message, State};
+use crate::app::{FileNode, IdeItem, IdeTab, Message, SplitterKind, State};
 use crate::assets;
+use crate::services::highlighter;
 use crate::theme;
 use iced::border;
 use iced::font::Font;
+use iced::mouse::Interaction;
 use iced::padding;
 use iced::widget::{
-    button, center, checkbox, column, container, row, scrollable, space, svg,
+    button, center, checkbox, column, container, mouse_area, row, scrollable, space, svg,
     text, text_editor, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
@@ -32,7 +34,9 @@ pub fn view(state: &State) -> Element<'_, Message> {
 
     let mut workspace_row = row![].height(Length::Fill).width(Length::Fill);
     if state.ide.sidebar_visible {
-        workspace_row = workspace_row.push(view_navigator_sidebar(state));
+        workspace_row = workspace_row
+            .push(view_navigator_sidebar(state))
+            .push(vertical_splitter(SplitterKind::Sidebar));
     }
     workspace_row = workspace_row.push(view_center_content(state));
 
@@ -41,6 +45,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
+        .clip(true)
         .style(|_theme| container::Style {
             background: None,
             border: Border {
@@ -51,6 +56,23 @@ pub fn view(state: &State) -> Element<'_, Message> {
             ..container::Style::default()
         })
         .into()
+}
+
+fn vertical_splitter<'a>(kind: SplitterKind) -> Element<'a, Message> {
+    let line = container(space().width(1).height(Length::Fill))
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
+            ..container::Style::default()
+        });
+
+    mouse_area(
+        container(center(line).width(4).height(Length::Fill))
+            .width(4)
+            .height(Length::Fill),
+    )
+    .interaction(Interaction::ResizingHorizontally)
+    .on_press(Message::IdeStartDragSplitter(kind))
+    .into()
 }
 
 fn view_top_toolbar(state: &State) -> Element<'_, Message> {
@@ -76,9 +98,16 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .on_press(Message::IdeToggleSidebar);
 
     let back_btn = button(
-        center(text("❮").size(11).color(theme::TEXT_MUTED))
-            .width(20)
-            .height(22),
+        center(
+            svg(svg::Handle::from_memory(assets::ICON_CHEVRON_LEFT_SVG))
+                .width(12)
+                .height(12)
+                .style(|_theme, _status| svg::Style {
+                    color: Some(theme::TEXT_MUTED),
+                }),
+        )
+        .width(20)
+        .height(22),
     )
     .padding(0)
     .style(theme::action_row_style)
@@ -86,12 +115,15 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
 
     let stop_btn = button(
         center(
-            text("◼")
-                .size(10)
-                .color(if state.ide.is_running {
-                    Color::from_rgb(235.0 / 255.0, 87.0 / 255.0, 87.0 / 255.0)
-                } else {
-                    Color::from_rgb(130.0 / 255.0, 134.0 / 255.0, 142.0 / 255.0)
+            svg(svg::Handle::from_memory(assets::ICON_STOP_SVG))
+                .width(10)
+                .height(10)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(if state.ide.is_running {
+                        Color::from_rgb(235.0 / 255.0, 87.0 / 255.0, 87.0 / 255.0)
+                    } else {
+                        Color::from_rgb(130.0 / 255.0, 134.0 / 255.0, 142.0 / 255.0)
+                    }),
                 }),
         )
         .width(22)
@@ -103,12 +135,15 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
 
     let run_btn = button(
         center(
-            text("▶")
-                .size(12)
-                .color(if state.ide.is_running {
-                    Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)
-                } else {
-                    Color::from_rgb(175.0 / 255.0, 180.0 / 255.0, 190.0 / 255.0)
+            svg(svg::Handle::from_memory(assets::ICON_PLAY_SVG))
+                .width(12)
+                .height(12)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(if state.ide.is_running {
+                        Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)
+                    } else {
+                        Color::from_rgb(175.0 / 255.0, 180.0 / 255.0, 190.0 / 255.0)
+                    }),
                 }),
         )
         .width(22)
@@ -450,8 +485,12 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
         nav_tab_row = nav_tab_row.push(btn);
     }
 
-    let nav_header = container(center(nav_tab_row).width(Length::Fill))
-        .padding(padding::top(4).bottom(4).left(6).right(6))
+    let nav_header = container(nav_tab_row)
+        .width(Length::Fill)
+        .height(28)
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Center)
+        .padding(padding::left(6).right(6))
         .style(|_theme| container::Style {
             border: Border {
                 width: 1.0,
@@ -647,6 +686,8 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
         ..container::Style::default()
     });
 
+    let sidebar_w = state.ide.sidebar_width;
+
     container(
         column![
             nav_header,
@@ -655,14 +696,14 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
         ]
         .height(Length::Fill),
     )
-    .width(245)
+    .width(sidebar_w)
     .height(Length::Fill)
     .style(|_theme| container::Style {
         background: Some(Background::Color(SIDEBAR_TRANSLUCENT_BG)),
         border: Border {
-            width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-            ..Border::default()
+            radius: border::bottom_left(theme::WINDOW_RADIUS),
+            width: 0.0,
+            color: Color::TRANSPARENT,
         },
         ..container::Style::default()
     })
@@ -688,7 +729,11 @@ fn push_file_node<'a>(
     } else if node.is_dir {
         assets::ICON_FOLDER_BLUE_SVG
     } else if node.name.ends_with(".swift") {
-        assets::ICON_SWIFT_BIRD_SVG
+        if is_selected {
+            assets::ICON_SWIFT_BIRD_WHITE_SVG
+        } else {
+            assets::ICON_SWIFT_BIRD_SVG
+        }
     } else if node.name.ends_with(".md") || node.name.eq_ignore_ascii_case("README") || node.name.eq_ignore_ascii_case("LICENSE") {
         assets::ICON_MARKDOWN_SVG
     } else {
@@ -802,10 +847,10 @@ fn view_project_settings(state: &State) -> Element<'_, Message> {
             text("SDK").size(11).font(theme::semibold_font()).color(theme::TEXT_MUTED).width(100),
         ]
         .spacing(12),
-        destination_row("📱 iPhone", "iOS"),
-        destination_row("📱 iPad", "iOS"),
-        destination_row("💻 Mac (Designed for iPad)", "iOS"),
-        destination_row("👓 Apple Vision (Designed for iPad)", "iOS"),
+        destination_row(assets::ICON_IPHONE_BLUE_SVG, "iPhone", "iOS"),
+        destination_row(assets::ICON_IPHONE_BLUE_SVG, "iPad", "iOS"),
+        destination_row(assets::ICON_MAC_SVG, "Mac (Designed for iPad)", "iOS"),
+        destination_row(assets::ICON_VISION_SVG, "Apple Vision (Designed for iPad)", "iOS"),
     ]
     .spacing(6);
 
@@ -881,6 +926,11 @@ fn view_project_settings(state: &State) -> Element<'_, Message> {
         .height(Length::Fill)
         .style(|_theme| container::Style {
             background: Some(Background::Color(SETTINGS_BG)),
+            border: Border {
+                radius: border::bottom_right(theme::WINDOW_RADIUS),
+                width: 0.0,
+                color: Color::TRANSPARENT,
+            },
             ..container::Style::default()
         })
         .into()
@@ -914,12 +964,19 @@ fn tab_button<'a>(label: &'static str, is_active: bool, on_press: Message) -> El
     .into()
 }
 
-fn destination_row<'a>(name: &'static str, sdk: &'static str) -> Element<'a, Message> {
+fn destination_row<'a>(icon: &'static [u8], name: &'static str, sdk: &'static str) -> Element<'a, Message> {
     row![
-        text(name).size(12).color(theme::TEXT_PRIMARY).width(180),
+        row![
+            svg(svg::Handle::from_memory(icon)).width(14).height(14),
+            text(name).size(12).color(theme::TEXT_PRIMARY),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .width(210),
         text(sdk).size(12).color(theme::TEXT_MUTED).width(100),
     ]
     .spacing(12)
+    .align_y(Alignment::Center)
     .into()
 }
 
@@ -947,23 +1004,23 @@ fn settings_input_row<'a>(label: &'static str, val: &str) -> Element<'a, Message
 fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
     let current_file_name = &state.ide.current_file_name;
 
-    let (language_badge, syntax_token) = match state.ide.current_extension.as_str() {
-        "swift" => ("Swift", "swift"),
-        "rs" => ("Rust", "rs"),
-        "json" => ("JSON", "json"),
-        "md" | "markdown" => ("Markdown", "md"),
-        "toml" => ("TOML", "toml"),
-        "py" => ("Python", "py"),
-        "js" => ("JavaScript", "js"),
-        "ts" => ("TypeScript", "ts"),
-        "html" => ("HTML", "html"),
-        "css" => ("CSS", "css"),
-        "xml" | "plist" => ("XML", "xml"),
-        "yaml" | "yml" => ("YAML", "yaml"),
-        "sh" => ("Shell", "sh"),
-        "c" | "h" => ("C", "c"),
-        "cpp" | "hpp" => ("C++", "cpp"),
-        _ => ("Plain Text", "txt"),
+    let language_badge = match state.ide.current_extension.as_str() {
+        "swift" => "Swift",
+        "rs" => "Rust",
+        "json" => "JSON",
+        "md" | "markdown" => "Markdown",
+        "toml" => "TOML",
+        "py" => "Python",
+        "js" => "JavaScript",
+        "ts" => "TypeScript",
+        "html" => "HTML",
+        "css" => "CSS",
+        "xml" | "plist" => "XML",
+        "yaml" | "yml" => "YAML",
+        "sh" => "Shell",
+        "c" | "h" => "C",
+        "cpp" | "hpp" => "C++",
+        _ => "Plain Text",
     };
 
     let cursor = state.ide.editor_content.cursor();
@@ -1081,24 +1138,46 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         );
     }
 
-    breadcrumb_row = breadcrumb_row.push(
-        container(
-            text(format!("{} ▾", language_badge))
-                .size(10.5)
-                .font(theme::semibold_font())
-                .color(theme::ACCENT_BLUE),
+    breadcrumb_row = breadcrumb_row
+        .push(
+            container(
+                text(format!("{} ▾", language_badge))
+                    .size(10.5)
+                    .font(theme::semibold_font())
+                    .color(theme::ACCENT_BLUE),
+            )
+            .padding([2, 8])
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.12))),
+                border: Border {
+                    radius: 4.0.into(),
+                    width: 1.0,
+                    color: Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.25),
+                },
+                ..container::Style::default()
+            }),
         )
-        .padding([2, 8])
-        .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.12))),
-            border: Border {
-                radius: 4.0.into(),
-                width: 1.0,
-                color: Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.25),
-            },
-            ..container::Style::default()
-        }),
-    );
+        .push(
+            button(
+                center(
+                    svg(svg::Handle::from_memory(assets::ICON_CANVAS_TOGGLE_SVG))
+                        .width(15)
+                        .height(13)
+                        .style(move |_theme, _status| svg::Style {
+                            color: Some(if state.ide.canvas_visible {
+                                theme::ACCENT_BLUE
+                            } else {
+                                theme::TEXT_MUTED
+                            }),
+                        }),
+                )
+                .width(24)
+                .height(20),
+            )
+            .padding(0)
+            .style(theme::action_row_style)
+            .on_press(Message::IdeToggleCanvas),
+        );
 
     let breadcrumb_bar = breadcrumb_row.padding(padding::left(14).right(14).top(6).bottom(6));
 
@@ -1130,12 +1209,17 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
             ..container::Style::default()
         });
 
-    // Native text_editor with active syntax highlighting (syntect)
+    // Native text_editor with dedicated Xcode Dark Swift Highlighter
     let editor_widget = text_editor(&state.ide.editor_content)
         .font(Font::MONOSPACE)
         .size(13)
         .padding(12)
-        .highlight(syntax_token, iced::highlighter::Theme::SolarizedDark)
+        .highlight_with::<highlighter::NcodeHighlighter>(
+            highlighter::Settings {
+                extension: state.ide.current_extension.clone(),
+            },
+            highlighter::to_format,
+        )
         .style(theme::ide_editor_style)
         .on_action(Message::IdeEditorAction);
 
@@ -1147,28 +1231,78 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
     }
     editor_col_inner = editor_col_inner.push(breadcrumb_bar).push(editor_area);
 
-    let editor_column = container(editor_col_inner)
-    .width(Length::FillPortion(54))
-    .height(Length::Fill)
-    .style(|_theme| container::Style {
-        background: Some(Background::Color(EDITOR_BG)),
-        ..container::Style::default()
-    });
+    if state.ide.canvas_visible {
+        let editor_portion = ((state.ide.editor_ratio * 100.0).round() as u16).clamp(25, 82);
+        let canvas_portion = 100u16.saturating_sub(editor_portion).max(18);
 
-    let canvas_preview = view_canvas_simulator(state, current_line_idx + 1, current_col_idx + 1);
+        let editor_column = container(editor_col_inner)
+            .width(Length::FillPortion(editor_portion))
+            .height(Length::Fill)
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(EDITOR_BG)),
+                ..container::Style::default()
+            });
 
-    row![editor_column, canvas_preview]
+        let canvas_preview = view_canvas_simulator(
+            state,
+            current_line_idx + 1,
+            current_col_idx + 1,
+            canvas_portion,
+        );
+
+        row![
+            editor_column,
+            vertical_splitter(SplitterKind::EditorCanvas),
+            canvas_preview,
+        ]
         .height(Length::Fill)
         .width(Length::Fill)
         .into()
+    } else {
+        container(editor_col_inner)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(EDITOR_BG)),
+                border: Border {
+                    radius: border::bottom_right(theme::WINDOW_RADIUS),
+                    width: 0.0,
+                    color: Color::TRANSPARENT,
+                },
+                ..container::Style::default()
+            })
+            .into()
+    }
 }
 
-fn view_canvas_simulator(_state: &State, line: usize, col: usize) -> Element<'_, Message> {
+fn view_canvas_simulator(
+    state: &State,
+    line: usize,
+    col: usize,
+    portion: u16,
+) -> Element<'_, Message> {
+    let preview_title = state
+        .ide
+        .current_file_name
+        .strip_suffix(".swift")
+        .unwrap_or(&state.ide.current_file_name);
+
     let canvas_top_bar = row![
-        text("📌 ContentView").size(11.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+        svg(svg::Handle::from_memory(assets::ICON_PIN_SVG))
+            .width(12)
+            .height(12)
+            .style(|_theme, _status| svg::Style {
+                color: Some(theme::TEXT_MUTED),
+            }),
+        text(preview_title)
+            .size(11.5)
+            .font(theme::semibold_font())
+            .color(theme::TEXT_PRIMARY),
         space().width(Length::Fill),
         text("iPhone 15 Pro").size(11).color(theme::TEXT_MUTED),
     ]
+    .spacing(6)
+    .align_y(Alignment::Center)
     .padding(padding::left(14).right(14).top(6).bottom(6));
 
     // Realistic iPhone 15 Pro mockup
@@ -1224,10 +1358,23 @@ fn view_canvas_simulator(_state: &State, line: usize, col: usize) -> Element<'_,
         });
 
     let bottom_controls = row![
-        text("▶ Live").size(11).color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
+        row![
+            svg(svg::Handle::from_memory(assets::ICON_PLAY_SVG))
+                .width(10)
+                .height(10)
+                .style(|_theme, _status| svg::Style {
+                    color: Some(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
+                }),
+            text("Live")
+                .size(11)
+                .color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
         space().width(Length::Fill),
         text(format!("Line: {} Col: {}", line, col)).size(10.5).color(theme::TEXT_MUTED),
     ]
+    .align_y(Alignment::Center)
     .padding(padding::left(12).right(12).top(4).bottom(6));
 
     container(
@@ -1238,14 +1385,14 @@ fn view_canvas_simulator(_state: &State, line: usize, col: usize) -> Element<'_,
         ]
         .height(Length::Fill),
     )
-    .width(Length::FillPortion(46))
+    .width(Length::FillPortion(portion))
     .height(Length::Fill)
     .style(|_theme| container::Style {
         background: Some(Background::Color(CANVAS_BG)),
         border: Border {
-            width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-            ..Border::default()
+            radius: border::bottom_right(theme::WINDOW_RADIUS),
+            width: 0.0,
+            color: Color::TRANSPARENT,
         },
         ..container::Style::default()
     })

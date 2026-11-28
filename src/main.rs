@@ -29,6 +29,7 @@ fn main() -> iced::Result {
 
     iced::application(app::State::default, app::update, app::view)
         .title("Welcome to Ncode")
+        .subscription(app::subscription)
         .default_font(theme::system_ui_font())
         .window(window_settings)
         .theme(Theme::Dark)

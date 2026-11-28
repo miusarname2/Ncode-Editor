@@ -10,7 +10,11 @@ use iced::{clipboard, keyboard, mouse, window, Element, Event, Point, Size, Subs
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+static LAST_CURSOR_X: AtomicU32 = AtomicU32::new(0);
+static LAST_CURSOR_Y: AtomicU32 = AtomicU32::new(0);
+static IS_DRAGGING_SPLITTER: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -224,17 +228,64 @@ pub struct FileBuffer {
     pub readonly_reason: Option<String>,
     pub undo_stack: Vec<String>,
     pub redo_stack: Vec<String>,
+    pub cached_is_swiftui: bool,
+    pub cached_gutter_text: String,
+    pub cached_line_count: usize,
+}
+
+fn build_gutter_text(line_count: usize) -> String {
+    use std::fmt::Write;
+    let total = line_count.max(1);
+    let mut out = String::with_capacity(total * 5);
+    for n in 1..=total {
+        if n > 1 {
+            out.push('\n');
+        }
+        let _ = write!(out, "{n:>4}");
+    }
+    out
 }
 
 impl FileBuffer {
-    pub fn from_text(text: &str) -> Self {
+    pub fn from_text(text: &str, file_name: &str) -> Self {
+        let content = text_editor::Content::with_text(text);
+        let line_count = content.line_count().max(1);
+        let cached_gutter_text = build_gutter_text(line_count);
+        let cached_is_swiftui = should_show_canvas(file_name, text);
         Self {
-            content: text_editor::Content::with_text(text),
+            content,
             is_dirty: false,
             is_readonly: false,
             readonly_reason: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            cached_is_swiftui,
+            cached_gutter_text,
+            cached_line_count: line_count,
+        }
+    }
+
+    pub fn from_readonly(message: &str, reason: String) -> Self {
+        let content = text_editor::Content::with_text(message);
+        let line_count = content.line_count().max(1);
+        Self {
+            content,
+            is_dirty: false,
+            is_readonly: true,
+            readonly_reason: Some(reason),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            cached_is_swiftui: false,
+            cached_gutter_text: build_gutter_text(line_count),
+            cached_line_count: line_count,
+        }
+    }
+
+    pub fn refresh_gutter_cache(&mut self) {
+        let lines = self.content.line_count().max(1);
+        if lines != self.cached_line_count {
+            self.cached_line_count = lines;
+            self.cached_gutter_text = build_gutter_text(lines);
         }
     }
 
@@ -256,6 +307,7 @@ impl FileBuffer {
             self.redo_stack.push(cur);
             self.content = text_editor::Content::with_text(&prev);
             self.is_dirty = true;
+            self.refresh_gutter_cache();
             true
         } else {
             false
@@ -268,6 +320,7 @@ impl FileBuffer {
             self.undo_stack.push(cur);
             self.content = text_editor::Content::with_text(&next);
             self.is_dirty = true;
+            self.refresh_gutter_cache();
             true
         } else {
             false
@@ -379,12 +432,9 @@ impl IdeState {
         let canvas_visible = should_show_canvas(&current_file_name, &loaded_code);
         let mut buffers = HashMap::new();
         if let Some(ref fpath) = selected_path {
-            buffers.insert(fpath.clone(), FileBuffer::from_text(&loaded_code));
+            buffers.insert(fpath.clone(), FileBuffer::from_text(&loaded_code, &current_file_name));
         }
-        let git_status_map = project_path
-            .as_deref()
-            .map(terminal::read_git_status)
-            .unwrap_or_default();
+        let git_status_map = HashMap::new();
         let pbx_settings = project_path
             .as_deref()
             .and_then(|p| terminal::load_pbx_settings(p, project_name));
@@ -461,6 +511,15 @@ impl IdeState {
         &mut self.editor_content
     }
 
+    pub fn active_gutter_text(&self) -> Option<&str> {
+        if let Some(ref p) = self.selected_path
+            && let Some(buf) = self.buffers.get(p)
+        {
+            return Some(&buf.cached_gutter_text);
+        }
+        None
+    }
+
     pub fn active_readonly_reason(&self) -> Option<&str> {
         if let Some(ref p) = self.selected_path
             && let Some(buf) = self.buffers.get(p)
@@ -516,15 +575,13 @@ impl IdeState {
 
         if let Some(existing) = self.buffers.get(&path) {
             if !self.canvas_user_hidden {
-                let text = existing.content.text();
-                self.canvas_visible = should_show_canvas(&self.current_file_name, &text);
+                self.canvas_visible = existing.cached_is_swiftui;
             }
             self.has_unsaved_changes = existing.is_dirty;
         } else {
-            let buffer = load_buffer_from_disk(&path);
+            let buffer = load_buffer_from_disk(&path, &self.current_file_name);
             if !self.canvas_user_hidden {
-                let text = buffer.content.text();
-                self.canvas_visible = !buffer.is_readonly && should_show_canvas(&self.current_file_name, &text);
+                self.canvas_visible = !buffer.is_readonly && buffer.cached_is_swiftui;
             }
             self.has_unsaved_changes = buffer.is_dirty;
             self.buffers.insert(path, buffer);
@@ -895,53 +952,37 @@ impl IdeState {
     }
 }
 
-fn load_buffer_from_disk(path: &std::path::Path) -> FileBuffer {
+fn load_buffer_from_disk(path: &std::path::Path, file_name: &str) -> FileBuffer {
     const MAX_EDITABLE_BYTES: u64 = 2 * 1024 * 1024; // 2 MB
     if let Ok(meta) = std::fs::metadata(path)
         && meta.len() > MAX_EDITABLE_BYTES
     {
-        return FileBuffer {
-            content: text_editor::Content::with_text("// File too large (>2 MB) — opened in read-only mode."),
-            is_dirty: false,
-            is_readonly: true,
-            readonly_reason: Some("Large file (>2 MB) is read-only".into()),
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-        };
+        return FileBuffer::from_readonly(
+            "// File too large (>2 MB) — opened in read-only mode.",
+            "Large file (>2 MB) is read-only".into(),
+        );
     }
 
     match std::fs::read(path) {
         Ok(bytes) => {
             if bytes.contains(&0) {
-                return FileBuffer {
-                    content: text_editor::Content::with_text("// Binary file — editing disabled to protect file integrity."),
-                    is_dirty: false,
-                    is_readonly: true,
-                    readonly_reason: Some("Binary file is read-only".into()),
-                    undo_stack: Vec::new(),
-                    redo_stack: Vec::new(),
-                };
+                return FileBuffer::from_readonly(
+                    "// Binary file — editing disabled to protect file integrity.",
+                    "Binary file is read-only".into(),
+                );
             }
             match String::from_utf8(bytes) {
-                Ok(text) => FileBuffer::from_text(&text),
-                Err(_) => FileBuffer {
-                    content: text_editor::Content::with_text("// Non-UTF-8 file — opened in read-only mode."),
-                    is_dirty: false,
-                    is_readonly: true,
-                    readonly_reason: Some("Non-UTF-8 file is read-only".into()),
-                    undo_stack: Vec::new(),
-                    redo_stack: Vec::new(),
-                },
+                Ok(text) => FileBuffer::from_text(&text, file_name),
+                Err(_) => FileBuffer::from_readonly(
+                    "// Non-UTF-8 file — opened in read-only mode.",
+                    "Non-UTF-8 file is read-only".into(),
+                ),
             }
         }
-        Err(err) => FileBuffer {
-            content: text_editor::Content::with_text(&format!("// Could not read file: {err}")),
-            is_dirty: false,
-            is_readonly: true,
-            readonly_reason: Some(format!("Unreadable file: {err}")),
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-        },
+        Err(err) => FileBuffer::from_readonly(
+            &format!("// Could not read file: {err}"),
+            format!("Unreadable file: {err}"),
+        ),
     }
 }
 
@@ -1198,6 +1239,7 @@ pub enum Message {
     IdeTerminalClear,
     IdeTerminalStreamEvent(terminal::TerminalEvent),
     // Git Source Control
+    IdeGitStatusLoaded(HashMap<PathBuf, char>),
     IdeGitCommitMsgChanged(String),
     IdeGitStageAndCommit,
     IdeGitPush,
@@ -1537,6 +1579,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.ide.canvas_user_hidden = !state.ide.canvas_visible;
         }
         Message::IdeStartDragSplitter(kind) => {
+            IS_DRAGGING_SPLITTER.store(true, Ordering::Relaxed);
             state.ide.dragging_splitter = Some(kind);
         }
         Message::EventOccurred(event) => match event {
@@ -1565,6 +1608,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                IS_DRAGGING_SPLITTER.store(false, Ordering::Relaxed);
                 state.ide.dragging_splitter = None;
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
@@ -1674,7 +1718,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.ide.replace_all_in_workspace();
         }
         Message::IdeOpenContextMenu => {
-            state.ide.context_menu = Some(state.ide.cursor_position);
+            let x = f32::from_bits(LAST_CURSOR_X.load(Ordering::Relaxed));
+            let y = f32::from_bits(LAST_CURSOR_Y.load(Ordering::Relaxed));
+            state.ide.context_menu = Some(Point::new(x, y));
         }
         Message::IdeDismissContextMenu => {
             state.ide.context_menu = None;
@@ -1899,6 +1945,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.ide.terminal_output.push_str(&format!("[Process exited with code {code}]\n"));
             }
         }
+        Message::IdeGitStatusLoaded(map) => {
+            state.ide.git_status_map = map;
+        }
         Message::IdeGitCommitMsgChanged(msg) => {
             state.ide.git_commit_msg = msg;
         }
@@ -2000,6 +2049,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::IdeRefreshTree => {
             state.ide.refresh_tree();
+            if let Some(root) = state.ide.project_path.clone() {
+                return Task::perform(
+                    async move { terminal::read_git_status(&root) },
+                    Message::IdeGitStatusLoaded,
+                );
+            }
         }
         Message::IdeSelectItem(item) => {
             state.ide.load_file(item);
@@ -2051,9 +2106,14 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 {
                     buf.push_undo_snapshot();
                     buf.is_dirty = true;
+                    buf.content.perform(action);
+                    buf.refresh_gutter_cache();
+                } else {
+                    state.ide.editor_content.perform(action);
                 }
                 state.ide.has_unsaved_changes = true;
                 state.ide.build_status = "Edited".into();
+                return Task::none();
             }
 
             state.ide.active_content_mut().perform(action);
@@ -2099,7 +2159,30 @@ pub fn title(state: &State) -> String {
 }
 
 pub fn subscription(state: &State) -> Subscription<Message> {
-    let events = iced::event::listen().map(Message::EventOccurred);
+    let events = iced::event::listen_with(|event, _status, _id| match &event {
+        Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            LAST_CURSOR_X.store(position.x.to_bits(), Ordering::Relaxed);
+            LAST_CURSOR_Y.store(position.y.to_bits(), Ordering::Relaxed);
+            if IS_DRAGGING_SPLITTER.load(Ordering::Relaxed) {
+                Some(Message::EventOccurred(event))
+            } else {
+                None
+            }
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            if IS_DRAGGING_SPLITTER.load(Ordering::Relaxed) {
+                Some(Message::EventOccurred(event))
+            } else {
+                None
+            }
+        }
+        Event::Window(window::Event::Resized(_))
+        | Event::Keyboard(keyboard::Event::KeyPressed { .. }) => {
+            Some(Message::EventOccurred(event))
+        }
+        _ => None,
+    });
+
     if state.screen == Screen::Clone && matches!(state.clone_form.status, CloneStatus::Verifying { .. }) {
         let ticker = iced::window::frames().map(|_| Message::CloneVerifyTick);
         Subscription::batch([events, ticker])

@@ -40,7 +40,7 @@ struct SwiftLineState {
 
 pub struct NcodeHighlighter {
     is_swift: bool,
-    syntect: SyntectHighlighter,
+    syntect: Option<SyntectHighlighter>,
     line_states: Vec<SwiftLineState>,
     current_line: usize,
 }
@@ -52,13 +52,17 @@ impl TextHighlighter for NcodeHighlighter {
 
     fn new(settings: &Self::Settings) -> Self {
         let is_swift = settings.extension.eq_ignore_ascii_case("swift");
-        let syntect_settings = highlighter::Settings {
-            theme: SyntectTheme::SolarizedDark,
-            token: settings.extension.clone(),
+        let syntect = if is_swift {
+            None
+        } else {
+            Some(SyntectHighlighter::new(&highlighter::Settings {
+                theme: SyntectTheme::SolarizedDark,
+                token: settings.extension.clone(),
+            }))
         };
         Self {
             is_swift,
-            syntect: SyntectHighlighter::new(&syntect_settings),
+            syntect,
             line_states: Vec::new(),
             current_line: 0,
         }
@@ -66,10 +70,19 @@ impl TextHighlighter for NcodeHighlighter {
 
     fn update(&mut self, new_settings: &Self::Settings) {
         self.is_swift = new_settings.extension.eq_ignore_ascii_case("swift");
-        self.syntect.update(&highlighter::Settings {
-            theme: SyntectTheme::SolarizedDark,
-            token: new_settings.extension.clone(),
-        });
+        if self.is_swift {
+            self.syntect = None;
+        } else {
+            let s = highlighter::Settings {
+                theme: SyntectTheme::SolarizedDark,
+                token: new_settings.extension.clone(),
+            };
+            if let Some(ref mut syn) = self.syntect {
+                syn.update(&s);
+            } else {
+                self.syntect = Some(SyntectHighlighter::new(&s));
+            }
+        }
         self.line_states.clear();
         self.current_line = 0;
     }
@@ -77,15 +90,18 @@ impl TextHighlighter for NcodeHighlighter {
     fn change_line(&mut self, line: usize) {
         self.current_line = line;
         self.line_states.truncate(line);
-        if !self.is_swift {
-            self.syntect.change_line(line);
+        if !self.is_swift
+            && let Some(ref mut syn) = self.syntect
+        {
+            syn.change_line(line);
         }
     }
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
-        if !self.is_swift {
-            let spans: Vec<(Range<usize>, Highlight)> = self
-                .syntect
+        if !self.is_swift
+            && let Some(ref mut syn) = self.syntect
+        {
+            let spans: Vec<(Range<usize>, Highlight)> = syn
                 .highlight_line(line)
                 .map(|(r, h)| (r, Highlight::Syntect(h)))
                 .collect();
@@ -103,8 +119,10 @@ impl TextHighlighter for NcodeHighlighter {
     fn current_line(&self) -> usize {
         if self.is_swift {
             self.current_line
+        } else if let Some(ref syn) = self.syntect {
+            syn.current_line()
         } else {
-            self.syntect.current_line()
+            self.current_line
         }
     }
 }

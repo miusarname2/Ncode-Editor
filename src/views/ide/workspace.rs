@@ -1483,18 +1483,21 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
 
     let breadcrumb_bar = breadcrumb_row.padding(padding::left(14).right(14).top(6).bottom(6));
 
-    // Single-widget fast Gutter synchronized with text_editor inside shared scrollable
-    let gutter_text: String = (1..=total_lines)
-        .map(|n| format!("{n:>4}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    // Single-widget fast Gutter using pre-cached text (zero allocation per frame)
+    let gutter_widget = if let Some(cached) = state.ide.active_gutter_text() {
+        text(cached)
+    } else {
+        let fallback = (1..=total_lines)
+            .map(|n| format!("{n:>4}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        text(fallback)
+    }
+    .size(13)
+    .font(Font::MONOSPACE)
+    .color(Color::from_rgb(95.0 / 255.0, 95.0 / 255.0, 105.0 / 255.0));
 
-    let gutter_container = container(
-        text(gutter_text)
-            .size(13)
-            .font(Font::MONOSPACE)
-            .color(Color::from_rgb(95.0 / 255.0, 95.0 / 255.0, 105.0 / 255.0)),
-    )
+    let gutter_container = container(gutter_widget)
     .padding(padding::top(12).bottom(12).left(8).right(10))
     .style(|_theme| container::Style {
         background: Some(Background::Color(GUTTER_BG)),

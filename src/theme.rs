@@ -207,7 +207,7 @@ pub fn card_container_style(_theme: &Theme) -> container::Style {
 
 pub fn ide_editor_style(_theme: &Theme, _status: iced::widget::text_editor::Status) -> iced::widget::text_editor::Style {
     iced::widget::text_editor::Style {
-        background: Background::Color(Color::from_rgb(30.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0)),
+        background: Background::Color(Color::from_rgb(28.0 / 255.0, 28.0 / 255.0, 31.0 / 255.0)),
         border: Border::default(),
         placeholder: TEXT_MUTED,
         value: TEXT_PRIMARY,

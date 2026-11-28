@@ -17,6 +17,7 @@ fn main() -> iced::Result {
         resizable: true,
         decorations: false,
         transparent: true,
+        icon: assets::ncode_window_icon(),
         ..window::Settings::default()
     };
 
@@ -28,7 +29,7 @@ fn main() -> iced::Result {
     }
 
     iced::application(app::State::default, app::update, app::view)
-        .title("Welcome to Ncode")
+        .title(app::title)
         .subscription(app::subscription)
         .default_font(theme::system_ui_font())
         .window(window_settings)

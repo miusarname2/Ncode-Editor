@@ -254,5 +254,78 @@ pub const ICON_VISION_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" 
   <path d="M2 5.5 C2 3.5 4.5 2.5 9 2.5 C13.5 2.5 16 3.5 16 5.5 L16 8.5 C16 10.2 14.2 11.2 12.2 11.2 C10.8 11.2 10.1 10 9 10 C7.9 10 7.2 11.2 5.8 11.2 C3.8 11.2 2 10.2 2 8.5 Z" fill="none" stroke="#48A4FF" stroke-width="1.3"/>
 </svg>"##;
 
+/// Generates a crisp 64x64 anti-aliased RGBA window/taskbar icon for Ncode.
+pub fn ncode_window_icon() -> Option<iced::window::Icon> {
+    const SIZE: usize = 64;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+
+    let cx = 31.5f32;
+    let cy = 31.5f32;
+    let half = 27.0f32;
+    let radius = 12.0f32;
+
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+
+            // Signed distance to rounded rectangle
+            let dx = (fx - cx).abs() - (half - radius);
+            let dy = (fy - cy).abs() - (half - radius);
+            let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - radius;
+
+            // Anti-aliased alpha
+            let alpha = (0.5 - outside).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+
+            let t = ((fy - (cy - half)) / (half * 2.0)).clamp(0.0, 1.0);
+            // Gradient from #48A4FF to #0D62E6
+            let mut r = 72.0 * (1.0 - t) + 13.0 * t;
+            let mut g = 164.0 * (1.0 - t) + 98.0 * t;
+            let mut b = 255.0 * (1.0 - t) + 230.0 * t;
+
+            // Subtle bright top/outer rim highlight
+            if outside > -1.4 {
+                r = r * 0.65 + 140.0 * 0.35;
+                g = g * 0.65 + 205.0 * 0.35;
+                b = b * 0.65 + 255.0 * 0.35;
+            }
+
+            // Blueprint circle ring
+            let dist_center = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+            if (dist_center - 17.5).abs() < 0.85 {
+                r = r * 0.72 + 255.0 * 0.28;
+                g = g * 0.72 + 255.0 * 0.28;
+                b = b * 0.72 + 255.0 * 0.28;
+            }
+
+            // Crisp white "N" letterform inside the badge
+            let nx = fx - cx;
+            let ny = fy - cy;
+            let in_left_bar = (-11.5..=-7.5).contains(&nx) && (-11.0..=11.0).contains(&ny);
+            let in_right_bar = (7.5..=11.5).contains(&nx) && (-11.0..=11.0).contains(&ny);
+            // Diagonal from (-9.5, -11) to (9.5, 11): line equation y = (22/19)*x
+            let diag_dist = (ny - (22.0 / 19.0) * nx).abs() / (1.0f32 + (22.0 / 19.0f32).powi(2)).sqrt();
+            let in_diag = (-10.0..=10.0).contains(&nx) && (-11.0..=11.0).contains(&ny) && diag_dist < 2.2;
+
+            if in_left_bar || in_right_bar || in_diag {
+                r = 255.0;
+                g = 255.0;
+                b = 255.0;
+            }
+
+            let idx = (y * SIZE + x) * 4;
+            rgba[idx] = r.round() as u8;
+            rgba[idx + 1] = g.round() as u8;
+            rgba[idx + 2] = b.round() as u8;
+            rgba[idx + 3] = (alpha * 255.0).round() as u8;
+        }
+    }
+
+    iced::window::icon::from_rgba(rgba, SIZE as u32, SIZE as u32).ok()
+}
+
 
 

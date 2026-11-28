@@ -6,7 +6,7 @@ use crate::templates::PlatformTab;
 use crate::views::ide::workspace;
 use crate::views::{clone_dialog, project_wizard, welcome};
 use iced::widget::{mouse_area, text_editor};
-use iced::{mouse, window, Element, Event, Size, Subscription, Task};
+use iced::{clipboard, mouse, window, Element, Event, Point, Size, Subscription, Task};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,16 +147,20 @@ fn scan_directory(dir: &std::path::Path, depth: usize) -> Vec<FileNode> {
     nodes
 }
 
-fn detect_git_branch(root: Option<&PathBuf>) -> String {
+fn detect_git_branch(root: Option<&PathBuf>) -> Option<String> {
     if let Some(dir) = root {
         let head = dir.join(".git").join("HEAD");
-        if let Ok(contents) = std::fs::read_to_string(head)
-            && let Some(branch) = contents.trim().strip_prefix("ref: refs/heads/")
-        {
-            return branch.to_string();
+        if let Ok(contents) = std::fs::read_to_string(head) {
+            let trimmed = contents.trim();
+            if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+                return Some(branch.to_string());
+            }
+            if !trimmed.is_empty() {
+                return Some(trimmed.chars().take(7).collect());
+            }
         }
     }
-    "main".to_string()
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +195,25 @@ fn should_show_canvas(file_name: &str, content: &str) -> bool {
             || content.contains("PreviewProvider"))
 }
 
+#[derive(Debug, Clone)]
+pub struct SearchMatch {
+    pub path: PathBuf,
+    pub rel_path: String,
+    pub line_num: usize,
+    pub line_preview: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    DuplicateLine,
+    ToggleComment,
+    SaveFile,
+}
+
 pub struct IdeState {
     pub project_name: String,
     pub project_path: Option<PathBuf>,
@@ -206,16 +229,24 @@ pub struct IdeState {
     pub sidebar_filter: String,
     pub sidebar_visible: bool,
     pub canvas_visible: bool,
+    pub canvas_user_hidden: bool,
     pub sidebar_width: f32,
     pub editor_ratio: f32,
     pub dragging_splitter: Option<SplitterKind>,
     pub window_size: Size,
+    pub cursor_position: Point,
+    pub context_menu: Option<Point>,
     pub active_navigator_tab: usize,
-    pub git_branch: String,
+    pub git_branch: Option<String>,
     pub build_status: String,
     pub is_running: bool,
     pub open_tabs: Vec<PathBuf>,
     pub has_unsaved_changes: bool,
+    pub search_query: String,
+    pub replace_query: String,
+    pub search_case_sensitive: bool,
+    pub search_show_replace: bool,
+    pub search_results: Vec<SearchMatch>,
 }
 
 impl IdeState {
@@ -280,16 +311,24 @@ impl IdeState {
             sidebar_filter: String::new(),
             sidebar_visible: true,
             canvas_visible,
+            canvas_user_hidden: false,
             sidebar_width: 240.0,
             editor_ratio: 0.56,
             dragging_splitter: None,
             window_size: Size::new(960.0, 600.0),
+            cursor_position: Point::ORIGIN,
+            context_menu: None,
             active_navigator_tab: 0,
             git_branch,
             build_status: "Ready".into(),
             is_running: false,
             open_tabs,
             has_unsaved_changes: false,
+            search_query: String::new(),
+            replace_query: String::new(),
+            search_case_sensitive: false,
+            search_show_replace: false,
+            search_results: Vec::new(),
         }
     }
 
@@ -321,13 +360,100 @@ impl IdeState {
         }
 
         if let Ok(content) = std::fs::read_to_string(&path) {
-            self.canvas_visible = should_show_canvas(&self.current_file_name, &content);
+            if !self.canvas_user_hidden {
+                self.canvas_visible = should_show_canvas(&self.current_file_name, &content);
+            }
             self.editor_content = text_editor::Content::with_text(&content);
         } else {
-            self.canvas_visible = false;
+            if !self.canvas_user_hidden {
+                self.canvas_visible = false;
+            }
             self.editor_content = text_editor::Content::with_text("// Binary or unreadable file");
         }
         self.has_unsaved_changes = false;
+        self.context_menu = None;
+    }
+
+    pub fn run_workspace_search(&mut self) {
+        self.search_results.clear();
+        let query = self.search_query.trim();
+        if query.is_empty() {
+            return;
+        }
+        let Some(ref root) = self.project_path else {
+            return;
+        };
+
+        let mut files = Vec::new();
+        collect_searchable_files(&self.file_tree, &mut files);
+
+        let q_lower = query.to_lowercase();
+        for fpath in files {
+            let Ok(content) = std::fs::read_to_string(&fpath) else {
+                continue;
+            };
+            let rel = fpath
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| fpath.to_string_lossy().to_string());
+
+            for (idx, line) in content.lines().enumerate() {
+                let matched = if self.search_case_sensitive {
+                    line.contains(query)
+                } else {
+                    line.to_lowercase().contains(&q_lower)
+                };
+                if matched {
+                    self.search_results.push(SearchMatch {
+                        path: fpath.clone(),
+                        rel_path: rel.clone(),
+                        line_num: idx + 1,
+                        line_preview: line.trim().chars().take(60).collect(),
+                    });
+                    if self.search_results.len() >= 150 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn replace_all_in_workspace(&mut self) {
+        let query = self.search_query.clone();
+        if query.is_empty() {
+            return;
+        }
+        let replacement = self.replace_query.clone();
+        let mut files = Vec::new();
+        collect_searchable_files(&self.file_tree, &mut files);
+
+        let mut modified_count = 0usize;
+        for fpath in files {
+            let Ok(content) = std::fs::read_to_string(&fpath) else {
+                continue;
+            };
+            let updated = if self.search_case_sensitive {
+                if !content.contains(&query) {
+                    continue;
+                }
+                content.replace(&query, &replacement)
+            } else {
+                replace_case_insensitive(&content, &query, &replacement)
+            };
+
+            if updated != content && std::fs::write(&fpath, &updated).is_ok() {
+                modified_count += 1;
+                if self.selected_path.as_ref() == Some(&fpath) {
+                    self.editor_content = text_editor::Content::with_text(&updated);
+                    self.has_unsaved_changes = false;
+                }
+            }
+        }
+
+        if modified_count > 0 {
+            self.build_status = format!("Replaced in {modified_count} file(s)");
+        }
+        self.run_workspace_search();
     }
 
     pub fn toggle_folder(&mut self, path: &PathBuf) {
@@ -395,10 +521,47 @@ impl IdeState {
             IdeItem::ItemSwift => "//\n// Item.swift\n//\n\nimport Foundation\nimport SwiftData\n\n@Model\nfinal class Item {\n    var timestamp: Date\n    init(timestamp: Date) {\n        self.timestamp = timestamp\n    }\n}\n".to_string(),
             IdeItem::ProjectRoot => String::new(),
         };
-        self.canvas_visible = should_show_canvas(&self.current_file_name, &fallback);
+        if !self.canvas_user_hidden {
+            self.canvas_visible = should_show_canvas(&self.current_file_name, &fallback);
+        }
         self.editor_content = text_editor::Content::with_text(&fallback);
         self.has_unsaved_changes = false;
     }
+}
+
+fn collect_searchable_files(nodes: &[FileNode], out: &mut Vec<PathBuf>) {
+    for node in nodes {
+        if node.is_dir {
+            if !node.is_xcodeproj && !node.is_xcassets {
+                collect_searchable_files(&node.children, out);
+            }
+        } else {
+            out.push(node.path.clone());
+        }
+    }
+}
+
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    let lower_hay = haystack.to_lowercase();
+    let lower_needle = needle.to_lowercase();
+    let mut result = String::with_capacity(haystack.len());
+    let mut last_end = 0;
+
+    for (start, _) in lower_hay.match_indices(&lower_needle) {
+        if start < last_end {
+            continue;
+        }
+        if haystack.is_char_boundary(start) && haystack.is_char_boundary(start + needle.len()) {
+            result.push_str(&haystack[last_end..start]);
+            result.push_str(replacement);
+            last_end = start + needle.len();
+        }
+    }
+    result.push_str(&haystack[last_end..]);
+    result
 }
 
 fn find_first_code_file(nodes: &[FileNode]) -> Option<PathBuf> {
@@ -568,6 +731,15 @@ pub enum Message {
     IdeCloseTab(PathBuf),
     IdeSaveCurrentFile,
     IdeRefreshTree,
+    IdeSearchQueryChanged(String),
+    IdeReplaceQueryChanged(String),
+    IdeToggleCaseSensitive,
+    IdeToggleShowReplace,
+    IdeReplaceAll,
+    IdeOpenContextMenu,
+    IdeDismissContextMenu,
+    IdeContextAction(ContextAction),
+    IdeClipboardPaste(Option<String>),
     IdeSelectItem(IdeItem),
     IdeSettingsTab(IdeTab),
     IdeEditorAction(text_editor::Action),
@@ -811,6 +983,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::IdeToggleCanvas => {
             state.ide.canvas_visible = !state.ide.canvas_visible;
+            state.ide.canvas_user_hidden = !state.ide.canvas_visible;
         }
         Message::IdeStartDragSplitter(kind) => {
             state.ide.dragging_splitter = Some(kind);
@@ -820,6 +993,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.ide.window_size = size;
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                state.ide.cursor_position = position;
                 if let Some(kind) = state.ide.dragging_splitter {
                     match kind {
                         SplitterKind::Sidebar => {
@@ -844,6 +1018,100 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             }
             _ => {}
         }
+        Message::IdeSearchQueryChanged(q) => {
+            state.ide.search_query = q;
+            state.ide.run_workspace_search();
+        }
+        Message::IdeReplaceQueryChanged(r) => {
+            state.ide.replace_query = r;
+        }
+        Message::IdeToggleCaseSensitive => {
+            state.ide.search_case_sensitive = !state.ide.search_case_sensitive;
+            state.ide.run_workspace_search();
+        }
+        Message::IdeToggleShowReplace => {
+            state.ide.search_show_replace = !state.ide.search_show_replace;
+        }
+        Message::IdeReplaceAll => {
+            state.ide.replace_all_in_workspace();
+        }
+        Message::IdeOpenContextMenu => {
+            state.ide.context_menu = Some(state.ide.cursor_position);
+        }
+        Message::IdeDismissContextMenu => {
+            state.ide.context_menu = None;
+        }
+        Message::IdeContextAction(action) => {
+            state.ide.context_menu = None;
+            match action {
+                ContextAction::Cut => {
+                    if let Some(sel) = state.ide.editor_content.selection() {
+                        state.ide.editor_content.perform(text_editor::Action::Edit(
+                            text_editor::Edit::Backspace,
+                        ));
+                        state.ide.has_unsaved_changes = true;
+                        return clipboard::write(sel);
+                    }
+                }
+                ContextAction::Copy => {
+                    if let Some(sel) = state.ide.editor_content.selection() {
+                        return clipboard::write(sel);
+                    }
+                }
+                ContextAction::Paste => {
+                    return clipboard::read().map(Message::IdeClipboardPaste);
+                }
+                ContextAction::SelectAll => {
+                    state.ide.editor_content.perform(text_editor::Action::SelectAll);
+                }
+                ContextAction::DuplicateLine => {
+                    let line_idx = state.ide.editor_content.cursor().position.line;
+                    let text = state.ide.editor_content.text();
+                    let lines: Vec<&str> = text.lines().collect();
+                    if let Some(line_str) = lines.get(line_idx) {
+                        let dup = format!("\n{}", line_str);
+                        state.ide.editor_content.perform(text_editor::Action::Move(
+                            text_editor::Motion::End,
+                        ));
+                        state.ide.editor_content.perform(text_editor::Action::Edit(
+                            text_editor::Edit::Paste(Arc::new(dup)),
+                        ));
+                        state.ide.has_unsaved_changes = true;
+                    }
+                }
+                ContextAction::ToggleComment => {
+                    let line_idx = state.ide.editor_content.cursor().position.line;
+                    let full_text = state.ide.editor_content.text();
+                    let mut lines: Vec<String> = full_text.lines().map(String::from).collect();
+                    if let Some(line) = lines.get_mut(line_idx) {
+                        let trimmed = line.trim_start();
+                        let indent_len = line.len() - trimmed.len();
+                        let indent = &line[..indent_len];
+                        if let Some(rest) = trimmed.strip_prefix("// ") {
+                            *line = format!("{indent}{rest}");
+                        } else if let Some(rest) = trimmed.strip_prefix("//") {
+                            *line = format!("{indent}{rest}");
+                        } else {
+                            *line = format!("{indent}// {trimmed}");
+                        }
+                        let new_text = lines.join("\n")
+                            + if full_text.ends_with('\n') { "\n" } else { "" };
+                        state.ide.editor_content = text_editor::Content::with_text(&new_text);
+                        state.ide.has_unsaved_changes = true;
+                    }
+                }
+                ContextAction::SaveFile => {
+                    state.ide.save_current_file();
+                }
+            }
+        }
+        Message::IdeClipboardPaste(Some(clip)) => {
+            state.ide.editor_content.perform(text_editor::Action::Edit(
+                text_editor::Edit::Paste(Arc::new(clip)),
+            ));
+            state.ide.has_unsaved_changes = true;
+        }
+        Message::IdeClipboardPaste(None) => {}
         Message::IdeNavigatorTab(idx) => {
             state.ide.active_navigator_tab = idx;
         }
@@ -903,6 +1171,21 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     }
 
     Task::none()
+}
+
+pub fn title(state: &State) -> String {
+    match state.screen {
+        Screen::Welcome => "Welcome to Ncode".into(),
+        Screen::Clone => "Clone Repository — Ncode".into(),
+        Screen::NewProjectWizard => "New Project — Ncode".into(),
+        Screen::Ide => {
+            if state.ide.show_project_settings {
+                format!("{} — Project Settings — Ncode", state.ide.project_name)
+            } else {
+                format!("{} — {} — Ncode", state.ide.current_file_name, state.ide.project_name)
+            }
+        }
+    }
 }
 
 pub fn subscription(_state: &State) -> Subscription<Message> {

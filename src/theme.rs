@@ -19,6 +19,13 @@ pub const ERROR_RED: Color = Color::from_rgb(1.0, 105.0 / 255.0, 97.0 / 255.0);
 pub const SUCCESS_GREEN: Color = Color::from_rgb(48.0 / 255.0, 209.0 / 255.0, 88.0 / 255.0);
 pub const WINDOW_RADIUS: f32 = 12.0;
 
+/// Returns `Color::WHITE` when the containing row is selected (blue background),
+/// otherwise returns the provided `normal` color.
+/// Use this for all SVG icons inside selectable rows so they remain legible.
+pub fn icon_color(selected: bool, normal: Color) -> Color {
+    if selected { Color::WHITE } else { normal }
+}
+
 /// Equivalent to a CSS `system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
 /// Roboto, Oxygen, Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif`
 /// font stack across desktop platforms.

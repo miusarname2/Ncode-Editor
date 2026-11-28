@@ -178,7 +178,11 @@ fn view_select_template(state: &State) -> Element<'_, Message> {
 fn view_template_card<'a>(item: &TemplateItem, is_selected: bool) -> Element<'a, Message> {
     let icon = svg(svg::Handle::from_memory(item.icon_bytes))
         .width(36)
-        .height(36);
+        .height(36)
+        .style(move |_theme, _status| svg::Style {
+            // On blue background (selected) render icon white; at rest keep natural color.
+            color: if is_selected { Some(Color::WHITE) } else { None },
+        });
 
     let name = text(item.name)
         .size(11.5)

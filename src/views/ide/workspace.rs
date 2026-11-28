@@ -24,7 +24,6 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector
 use std::path::PathBuf;
 
 const TOP_BAR_BG: Color = Color::from_rgba(34.0 / 255.0, 36.0 / 255.0, 40.0 / 255.0, 0.94);
-const SIDEBAR_TRANSLUCENT_BG: Color = Color::from_rgba(22.0 / 255.0, 26.0 / 255.0, 36.0 / 255.0, 0.78);
 const EDITOR_BG: Color = Color::from_rgb(28.0 / 255.0, 28.0 / 255.0, 31.0 / 255.0);
 const GUTTER_BG: Color = Color::from_rgb(31.0 / 255.0, 31.0 / 255.0, 34.0 / 255.0);
 const CANVAS_BG: Color = Color::from_rgb(52.0 / 255.0, 55.0 / 255.0, 60.0 / 255.0);
@@ -498,10 +497,13 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     let is_root_selected = state.ide.show_project_settings;
     let root_item = button(
         row![
-            text("⌵").size(10).color(theme::TEXT_MUTED),
+            text("⌵").size(10).color(theme::icon_color(is_root_selected, theme::TEXT_MUTED)),
             svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG))
                 .width(15)
-                .height(15),
+                .height(15)
+                .style(move |_theme, _status| svg::Style {
+                    color: if is_root_selected { Some(Color::WHITE) } else { None },
+                }),
             text(&state.ide.project_name)
                 .size(12.5)
                 .font(theme::semibold_font())
@@ -556,7 +558,7 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
                 button(
                     row![
                         space().width(14),
-                        svg(svg::Handle::from_memory(assets::ICON_SWIFT_BIRD_SVG)).width(15).height(15),
+                        svg(svg::Handle::from_memory(if is_app_selected { assets::ICON_SWIFT_BIRD_WHITE_SVG } else { assets::ICON_SWIFT_BIRD_SVG })).width(15).height(15),
                         text(app_name).size(12).color(if is_app_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
                     ]
                     .spacing(7)
@@ -575,7 +577,7 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
                 button(
                     row![
                         space().width(14),
-                        svg(svg::Handle::from_memory(assets::ICON_SWIFT_BIRD_SVG)).width(15).height(15),
+                        svg(svg::Handle::from_memory(if is_cv_selected { assets::ICON_SWIFT_BIRD_WHITE_SVG } else { assets::ICON_SWIFT_BIRD_SVG })).width(15).height(15),
                         text("ContentView.swift").size(12).color(if is_cv_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
                     ]
                     .spacing(7)
@@ -594,7 +596,7 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
                 button(
                     row![
                         space().width(14),
-                        svg(svg::Handle::from_memory(assets::ICON_SWIFT_BIRD_SVG)).width(15).height(15),
+                        svg(svg::Handle::from_memory(if is_item_selected { assets::ICON_SWIFT_BIRD_WHITE_SVG } else { assets::ICON_SWIFT_BIRD_SVG })).width(15).height(15),
                         text("Item.swift").size(12).color(if is_item_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
                     ]
                     .spacing(7)
@@ -706,8 +708,10 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     )
     .width(sidebar_w)
     .height(Length::Fill)
+    .clip(true)
     .style(|_theme| container::Style {
-        background: Some(Background::Color(SIDEBAR_TRANSLUCENT_BG)),
+        // Fully opaque background prevents editor text showing through the panel.
+        background: Some(Background::Color(Color::from_rgb(26.0 / 255.0, 28.0 / 255.0, 36.0 / 255.0))),
         border: Border {
             radius: border::bottom_left(theme::WINDOW_RADIUS),
             width: 0.0,
@@ -844,41 +848,45 @@ fn view_find_replace_panel(state: &State) -> Element<'_, Message> {
 
 fn view_git_source_control_panel(state: &State) -> Element<'_, Message> {
     if state.ide.git_branch.is_none() {
+        // 1.3: Xcode-style "No Repository" empty state
+        let icon = svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
+            .width(32)
+            .height(32)
+            .style(|_theme, _status| svg::Style {
+                color: Some(theme::TEXT_MUTED),
+            });
+
+        let init_btn = button(
+            text("Create Git Repository…")
+                .size(11.5)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_PRIMARY),
+        )
+        .padding([4, 12])
+        .height(22)
+        .style(theme::secondary_button_style)
+        .on_press(Message::IdeGitInit);
+
         return container(
-            column![
-                row![
-                    svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
-                        .width(15)
-                        .height(15)
-                        .style(|_theme, _status| svg::Style {
-                            color: Some(theme::TEXT_MUTED),
-                        }),
-                    text("Source Control")
-                        .size(12.5)
+            center(
+                column![
+                    icon,
+                    text("No Repository")
+                        .size(13)
                         .font(theme::semibold_font())
                         .color(theme::TEXT_PRIMARY),
+                    text("This workspace does not currently have a Git repository.")
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED)
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .width(220),
+                    init_btn,
                 ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-                text("This workspace does not currently have a Git repository initialized.")
-                    .size(11.5)
-                    .color(theme::TEXT_MUTED),
-                button(
-                    center(
-                        text("Initialize Repository")
-                            .size(12)
-                            .font(theme::semibold_font())
-                            .color(Color::WHITE),
-                    )
-                    .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .padding([7, 12])
-                .style(theme::primary_button_style)
-                .on_press(Message::IdeGitInit),
-            ]
-            .spacing(12)
-            .padding([16, 14]),
+                .spacing(10)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill),
         )
         .height(Length::Fill)
         .into();
@@ -891,14 +899,12 @@ fn view_git_source_control_panel(state: &State) -> Element<'_, Message> {
         .unwrap_or("main");
 
     let sc_tabs = container(
-        center(
-            row![
-                tab_button("Changes", state.ide.source_control_tab == 0, Message::IdeSourceControlTab(0)),
-                tab_button("Repositories", state.ide.source_control_tab == 1, Message::IdeSourceControlTab(1)),
-            ]
-            .spacing(4),
-        )
-        .width(Length::Fill),
+        row![
+            tab_button("Changes", state.ide.source_control_tab == 0, Message::IdeSourceControlTab(0)),
+            tab_button("Repositories", state.ide.source_control_tab == 1, Message::IdeSourceControlTab(1)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
     )
     .padding([6, 8]);
 
@@ -1069,21 +1075,12 @@ fn view_bookmarks_panel(state: &State) -> Element<'_, Message> {
     if state.ide.bookmarks.is_empty() {
         return column![
             add_bar,
-            center(
-                column![
-                    text("No Bookmarks")
-                        .size(14)
-                        .font(theme::semibold_font())
-                        .color(theme::TEXT_MUTED),
-                    text("Click '+ Add' or right-click in editor to add bookmarks")
-                        .size(11)
-                        .color(Color::from_rgb(120.0 / 255.0, 124.0 / 255.0, 134.0 / 255.0)),
-                ]
-                .spacing(4)
-                .align_x(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill),
+            crate::views::components::empty_state(
+                assets::ICON_NAV_BOOKMARK_SVG,
+                "No Bookmarks",
+                "Right-click in the editor or press the shortcut to add a bookmark.",
+                None,
+            ),
         ]
         .height(Length::Fill)
         .into();
@@ -1134,24 +1131,26 @@ fn view_bookmarks_panel(state: &State) -> Element<'_, Message> {
 }
 
 fn view_reports_commit_panel(state: &State) -> Element<'_, Message> {
+    // 1.4: Segmented control at top (not center) — macOS style, height 22
     let tabs = container(
-        center(
-            row![
-                tab_button("Local", state.ide.reports_tab == 0, Message::IdeReportsTab(0)),
-                tab_button("Cloud", state.ide.reports_tab == 1, Message::IdeReportsTab(1)),
-            ]
-            .spacing(4),
-        )
-        .width(Length::Fill),
+        row![
+            tab_button("Local", state.ide.reports_tab == 0, Message::IdeReportsTab(0)),
+            tab_button("Cloud", state.ide.reports_tab == 1, Message::IdeReportsTab(1)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
     )
     .padding([6, 8]);
 
     if state.ide.reports_tab == 1 {
         return column![
             tabs,
-            center(text("No Cloud Reports").size(13).color(theme::TEXT_MUTED))
-                .width(Length::Fill)
-                .height(Length::Fill),
+            crate::views::components::empty_state(
+                assets::ICON_NAV_REPORT_SVG,
+                "No Commits",
+                "No cloud reports found in this workspace.",
+                None,
+            ),
         ]
         .height(Length::Fill)
         .into();
@@ -1159,10 +1158,17 @@ fn view_reports_commit_panel(state: &State) -> Element<'_, Message> {
 
     let mut list_col = column![].spacing(4).padding(padding::left(8).right(8).top(4));
     if state.ide.git_commits.is_empty() {
-        list_col = list_col.push(
-            container(text("No commits found in this workspace.").size(11.5).color(theme::TEXT_MUTED))
-                .padding([12, 8]),
-        );
+        return column![
+            tabs,
+            crate::views::components::empty_state(
+                assets::ICON_NAV_REPORT_SVG,
+                "No Commits",
+                "No commits found in this workspace.",
+                None,
+            ),
+        ]
+        .height(Length::Fill)
+        .into();
     } else {
         for c in &state.ide.git_commits {
             list_col = list_col.push(
@@ -1230,14 +1236,17 @@ fn view_issues_panel(state: &State) -> Element<'_, Message> {
 
     let mut list_col = column![].spacing(3).padding(padding::left(6).right(6));
     if state.ide.build_issues.is_empty() {
-        list_col = list_col.push(
-            container(
-                text("No build errors or warnings.\nRun a build in the PowerShell terminal to see parsed diagnostics.")
-                    .size(11.5)
-                    .color(theme::TEXT_MUTED),
-            )
-            .padding([12, 10]),
-        );
+        return column![
+            header,
+            crate::views::components::empty_state(
+                assets::ICON_NAV_ISSUE_SVG,
+                "No Issues",
+                "No build errors or warnings. Run a build to see diagnostics.",
+                None,
+            ),
+        ]
+        .height(Length::Fill)
+        .into();
     } else {
         for issue in &state.ide.build_issues {
             let is_err = issue.severity == terminal::IssueSeverity::Error;
@@ -1379,7 +1388,17 @@ fn push_file_node<'a>(
     }
 
     row_content = row_content
-        .push(svg(svg::Handle::from_memory(icon_bytes)).width(15).height(15))
+        .push(
+            svg(svg::Handle::from_memory(icon_bytes))
+                .width(15)
+                .height(15)
+                .style(move |_theme, _status| svg::Style {
+                    // Only override color for icons that use currentColor (most nav icons).
+                    // Bitmap-style colored icons (Swift bird, folder blue) already handle
+                    // selection via icon_for_file returning the white variant.
+                    color: if is_selected { Some(Color::WHITE) } else { None },
+                }),
+        )
         .push(
             text(&node.name)
                 .size(12)
@@ -1939,7 +1958,9 @@ fn tab_button<'a>(label: &'static str, is_active: bool, on_press: Message) -> El
             .font(if is_active { theme::semibold_font() } else { theme::system_ui_font() })
             .color(if is_active { Color::WHITE } else { theme::TEXT_MUTED }),
     )
-    .padding([4, 10])
+    // Fixed vertical padding keeps the button at ~22 px tall; never Length::Fill.
+    .padding([3, 10])
+    .height(22)
     .style(move |_theme, status| {
         let bg = if is_active {
             Some(Background::Color(theme::ACCENT_BLUE))

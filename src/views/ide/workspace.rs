@@ -128,12 +128,12 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
 
     // Right group: Standard clean window options (⚙ Settings, − Minimize, 🗖/🗗 Maximize/Restore, ✕ Close)
     let right_window_controls = row![
-        standard_window_icon_btn(assets::ICON_SETTINGS_SVG, Message::IdeSelectItem(IdeItem::ProjectRoot)),
-        standard_window_icon_btn(assets::ICON_MINIMIZE_SVG, Message::MinimizeWindow),
-        standard_window_icon_btn(assets::ICON_MAXIMIZE_RESTORE_SVG, Message::MaximizeWindow),
-        standard_close_window_btn(assets::ICON_CLOSE_SVG, Message::CloseWindow),
+        settings_icon_btn(Message::IdeSelectItem(IdeItem::ProjectRoot)),
+        native_caption_btn(CaptionAction::Minimize, Message::MinimizeWindow),
+        native_caption_btn(CaptionAction::MaximizeRestore, Message::MaximizeWindow),
+        native_close_btn(Message::CloseWindow),
     ]
-    .spacing(4)
+    .spacing(2)
     .align_y(Alignment::Center);
 
     container(
@@ -160,17 +160,23 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .into()
 }
 
-fn standard_window_icon_btn<'a>(svg_bytes: &'static [u8], on_press: Message) -> Element<'a, Message> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptionAction {
+    Minimize,
+    MaximizeRestore,
+}
+
+fn settings_icon_btn<'a>(on_press: Message) -> Element<'a, Message> {
     button(
         center(
-            svg(svg::Handle::from_memory(svg_bytes))
-                .width(14)
-                .height(14)
+            svg(svg::Handle::from_memory(assets::ICON_SETTINGS_SVG))
+                .width(13)
+                .height(13)
                 .style(|_theme, _status| svg::Style {
                     color: Some(theme::TEXT_MUTED),
                 }),
         )
-        .width(26)
+        .width(28)
         .height(24),
     )
     .padding(0)
@@ -191,35 +197,42 @@ fn standard_window_icon_btn<'a>(svg_bytes: &'static [u8], on_press: Message) -> 
     .into()
 }
 
-fn standard_close_window_btn<'a>(svg_bytes: &'static [u8], on_press: Message) -> Element<'a, Message> {
+fn native_caption_btn<'a>(action: CaptionAction, on_press: Message) -> Element<'a, Message> {
+    let glyph = match action {
+        CaptionAction::Minimize => {
+            #[cfg(target_os = "windows")]
+            { "\u{E921}" }
+            #[cfg(not(target_os = "windows"))]
+            { "−" }
+        }
+        CaptionAction::MaximizeRestore => {
+            #[cfg(target_os = "windows")]
+            { "\u{E923}" }
+            #[cfg(not(target_os = "windows"))]
+            { "🗗" }
+        }
+    };
+
     button(
         center(
-            svg(svg::Handle::from_memory(svg_bytes))
-                .width(13)
-                .height(13)
-                .style(|_theme, _status| svg::Style {
-                    color: Some(theme::TEXT_MUTED),
-                }),
+            text(glyph)
+                .size(10)
+                .font(theme::window_control_font())
+                .color(theme::TEXT_MUTED),
         )
-        .width(26)
+        .width(30)
         .height(24),
     )
     .padding(0)
     .style(|_theme, status| {
-        let (bg, icon_color) = match status {
-            button::Status::Hovered => (
-                Some(Background::Color(Color::from_rgb(232.0 / 255.0, 17.0 / 255.0, 35.0 / 255.0))),
-                Some(Color::WHITE),
-            ),
-            button::Status::Pressed => (
-                Some(Background::Color(Color::from_rgb(180.0 / 255.0, 10.0 / 255.0, 25.0 / 255.0))),
-                Some(Color::WHITE),
-            ),
-            _ => (None, None),
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))),
+            button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))),
+            _ => None,
         };
         button::Style {
             background: bg,
-            text_color: icon_color.unwrap_or(theme::TEXT_PRIMARY),
+            text_color: theme::TEXT_PRIMARY,
             border: border::rounded(4),
             ..button::Style::default()
         }
@@ -227,6 +240,49 @@ fn standard_close_window_btn<'a>(svg_bytes: &'static [u8], on_press: Message) ->
     .on_press(on_press)
     .into()
 }
+
+fn native_close_btn<'a>(on_press: Message) -> Element<'a, Message> {
+    let glyph = {
+        #[cfg(target_os = "windows")]
+        { "\u{E8BB}" }
+        #[cfg(not(target_os = "windows"))]
+        { "✕" }
+    };
+
+    button(
+        center(
+            text(glyph)
+                .size(10)
+                .font(theme::window_control_font())
+                .color(theme::TEXT_MUTED),
+        )
+        .width(30)
+        .height(24),
+    )
+    .padding(0)
+    .style(|_theme, status| {
+        let (bg, icon_color) = match status {
+            button::Status::Hovered => (
+                Some(Background::Color(Color::from_rgb(232.0 / 255.0, 17.0 / 255.0, 35.0 / 255.0))),
+                Color::WHITE,
+            ),
+            button::Status::Pressed => (
+                Some(Background::Color(Color::from_rgb(180.0 / 255.0, 10.0 / 255.0, 25.0 / 255.0))),
+                Color::WHITE,
+            ),
+            _ => (None, theme::TEXT_MUTED),
+        };
+        button::Style {
+            background: bg,
+            text_color: icon_color,
+            border: border::rounded(4),
+            ..button::Style::default()
+        }
+    })
+    .on_press(on_press)
+    .into()
+}
+
 
 fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     let sidebar_title = row![

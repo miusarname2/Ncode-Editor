@@ -44,6 +44,23 @@ pub const fn semibold_font() -> Font {
     }
 }
 
+/// Native window caption symbols according to the running OS.
+/// On Windows, Segoe MDL2 Assets / Segoe Fluent Icons provide the native window control glyphs:
+/// - Minimize: '\u{E921}' (or '−')
+/// - Maximize / Restore: '\u{E922}' / '\u{E923}' (or '🗖' / '🗗')
+/// - Close: '\u{E8BB}' (or '✕')
+pub const fn window_control_font() -> Font {
+    #[cfg(target_os = "windows")]
+    {
+        Font::with_name("Segoe Fluent Icons")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        system_ui_font()
+    }
+}
+
+
 pub fn window_control_style(_theme: &Theme, status: button::Status) -> button::Style {
     let (bg, color) = match status {
         button::Status::Hovered => (

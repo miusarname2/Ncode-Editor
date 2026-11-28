@@ -28,7 +28,7 @@ fn main() -> iced::Result {
         window_settings.platform_specific.undecorated_shadow = true;
     }
 
-    iced::application(app::State::default, app::update, app::view)
+    iced::application(app::boot, app::update, app::view)
         .title(app::title)
         .subscription(app::subscription)
         .default_font(theme::system_ui_font())

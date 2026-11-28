@@ -70,6 +70,13 @@ pub fn view(state: &State) -> Element<'_, Message> {
     if state.ide.pending_close_tab.is_some() || state.ide.pending_close_window {
         root_stack = root_stack.push(view_unsaved_confirm_modal(state));
     }
+    if matches!(
+        state.swift_status.as_ref(),
+        Some(crate::services::swift_env::SwiftStatus::Missing)
+    ) && !state.swift_modal_dismissed
+    {
+        root_stack = root_stack.push(view_swift_missing_modal());
+    }
     root_stack.into()
 }
 
@@ -91,7 +98,7 @@ fn vertical_splitter<'a>(kind: SplitterKind) -> Element<'a, Message> {
 }
 
 fn view_top_toolbar(state: &State) -> Element<'_, Message> {
-    // 1. Sidebar toggle + Back + Stop/Run
+    // ── Left group ─────────────────────────────────────────────────────────
     let sidebar_toggle_btn = button(
         center(
             svg(svg::Handle::from_memory(assets::ICON_SIDEBAR_TOGGLE_SVG))
@@ -172,59 +179,176 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         .spacing(4)
         .align_y(Alignment::Center);
 
-    // Subtle vertical divider between sidebar zone and scheme/status zone
+    // Subtle vertical divider
     let divider = container(space().width(1).height(20)).style(|_theme| container::Style {
         background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
         ..container::Style::default()
     });
 
-    // 2. Git branch + Project Name block (only show branch if .git is initialized)
-    let branch_block = if let Some(ref branch) = state.ide.git_branch {
-        row![
-            svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
-                .width(13)
-                .height(13)
-                .style(|_theme, _status| svg::Style {
-                    color: Some(theme::TEXT_MUTED),
-                }),
-            column![
-                text(&state.ide.project_name)
-                    .size(11.5)
-                    .font(theme::semibold_font())
-                    .color(theme::TEXT_PRIMARY),
-                text(branch)
-                    .size(10)
-                    .color(theme::TEXT_MUTED),
-            ]
-            .spacing(0),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center)
+    // ── Scheme selector block (project icon + name + branch/kind) ──────────
+    let kind_label: &str = state
+        .ide
+        .project_kind
+        .as_ref()
+        .map(|d| d.primary.label())
+        .unwrap_or("Local folder");
+
+    let subtitle_text = if let Some(ref branch) = state.ide.git_branch {
+        branch.as_str()
     } else {
+        kind_label
+    };
+
+    let scheme_block = button(
         row![
             svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG))
                 .width(14)
-                .height(14),
+                .height(14)
+                .style(|_theme, _status| svg::Style { color: None }),
             column![
                 text(&state.ide.project_name)
-                    .size(11.5)
+                    .size(12)
                     .font(theme::semibold_font())
                     .color(theme::TEXT_PRIMARY),
-                text("Local Project")
+                text(subtitle_text)
                     .size(10)
                     .color(theme::TEXT_MUTED),
             ]
             .spacing(0),
         ]
-        .spacing(7)
-        .align_y(Alignment::Center)
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([3, 8])
+    .style(|_theme, status| {
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.07))),
+            button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.11))),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            border: border::rounded(5),
+            ..button::Style::default()
+        }
+    })
+    .on_press(Message::IdeSelectProjectRoot);
+
+    // ── Target / destination selector ──────────────────────────────────────
+    let is_swift = state
+        .ide
+        .project_kind
+        .as_ref()
+        .map(|d| d.primary.is_swift())
+        .unwrap_or(false);
+
+    // For Swift projects show device; for others show the run script.
+    let target_label: String = if is_swift || state.ide.project_kind.is_none() {
+        format!("{} › iPhone 15 Pro", state.ide.project_name)
+    } else {
+        // Show what detect_run_command would run
+        let root = state.ide.project_path.as_deref()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let kind_ref = state.ide.project_kind.as_ref().map(|d| &d.primary);
+        crate::services::terminal::detect_run_command(root, state.ide.selected_path.as_ref(), kind_ref)
     };
+
+    let target_btn = button(
+        row![
+            text(target_label.clone())
+                .size(11)
+                .color(theme::TEXT_MUTED),
+            text(" ▾")
+                .size(9)
+                .color(theme::TEXT_MUTED),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center),
+    )
+    .padding([3, 8])
+    .style(|_theme, status| {
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.07))),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            border: border::rounded(5),
+            ..button::Style::default()
+        }
+    })
+    .on_press(Message::IdeSelectProjectRoot); // placeholder; full device picker is Phase 6
+
+    // ── Central status pill ────────────────────────────────────────────────
+    // Shows different text based on app state. Hidden below ~900 px window width.
+    let show_status_pill = state.ide.window_size.width >= 900.0;
+
+    let status_text: String = {
+        use crate::services::swift_env::SwiftStatus;
+        if matches!(state.swift_status.as_ref(), Some(SwiftStatus::Missing)) {
+            "Swift not found".into()
+        } else if state.ide.is_running {
+            format!("Running {}", state.ide.project_name)
+        } else {
+            match state.ide.build_status.as_str() {
+                "Succeeded" => "Build Succeeded".into(),
+                s if s.starts_with("Exited") => "Build Failed".into(),
+                s => s.to_string(),
+            }
+        }
+    };
+
+    let status_color = {
+        use crate::services::swift_env::SwiftStatus;
+        if matches!(state.swift_status.as_ref(), Some(SwiftStatus::Missing)) {
+            Color::from_rgb(245.0 / 255.0, 180.0 / 255.0, 60.0 / 255.0)
+        } else if state.ide.build_status.starts_with("Exited") {
+            theme::ERROR_RED
+        } else if state.ide.build_status == "Succeeded" {
+            theme::SUCCESS_GREEN
+        } else {
+            theme::TEXT_MUTED
+        }
+    };
+
+    let status_pill = container(
+        text(status_text)
+            .size(11)
+            .color(status_color),
+    )
+    .padding([3, 10])
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))),
+        border: Border {
+            radius: 6.0.into(),
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+        },
+        ..container::Style::default()
+    });
+
+    // ── Right action buttons ───────────────────────────────────────────────
+    let open_quickly_btn = button(
+        center(text("+").size(15).color(theme::TEXT_MUTED))
+            .width(22)
+            .height(22),
+    )
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeToggleOpenQuickly);
 
     let terminal_btn = button(
         center(
             svg(svg::Handle::from_memory(assets::ICON_MAT_SHELL_SVG))
                 .width(14)
-                .height(14),
+                .height(14)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(if state.ide.terminal_visible {
+                        theme::ACCENT_BLUE
+                    } else {
+                        theme::TEXT_MUTED
+                    }),
+                }),
         )
         .width(24)
         .height(22),
@@ -232,15 +356,6 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .padding(0)
     .style(theme::action_row_style)
     .on_press(Message::IdeToggleTerminal);
-
-    let add_btn = button(
-        center(text("+").size(15).color(theme::TEXT_MUTED))
-            .width(22)
-            .height(22),
-    )
-    .padding(0)
-    .style(theme::action_row_style)
-    .on_press(Message::IdeRefreshTree);
 
     let inspector_btn = button(
         center(
@@ -262,21 +377,7 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .style(theme::action_row_style)
     .on_press(Message::IdeToggleInspector);
 
-    // Xcode Toolbar occupies left to ~3/4 width, leaving right corner for native caption buttons
-    let xcode_toolbar_section = row![
-        left_controls,
-        divider,
-        branch_block,
-        space().width(Length::Fill),
-        terminal_btn,
-        inspector_btn,
-        add_btn,
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .width(Length::FillPortion(3));
-
-    // Right group: Untouched standard clean window options (⚙ Settings, − Minimize, 🗗 Maximize/Restore, ✕ Close)
+    // ── Right window controls ──────────────────────────────────────────────
     let right_window_controls = row![
         settings_icon_btn(Message::IdeSelectProjectRoot),
         native_caption_btn(CaptionAction::Minimize, Message::MinimizeWindow),
@@ -286,10 +387,32 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .spacing(2)
     .align_y(Alignment::Center);
 
+    // ── Assemble toolbar ───────────────────────────────────────────────────
+    // Layout: [left] | [scheme] [target] [fill] [status pill?] [fill] [actions] | [window btns]
+    let mut toolbar_row = row![
+        left_controls,
+        divider,
+        scheme_block,
+        target_btn,
+        space().width(Length::Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if show_status_pill {
+        toolbar_row = toolbar_row
+            .push(status_pill)
+            .push(space().width(Length::Fill));
+    }
+
+    toolbar_row = toolbar_row
+        .push(open_quickly_btn)
+        .push(terminal_btn)
+        .push(inspector_btn);
+
     container(
         row![
-            xcode_toolbar_section,
-            space().width(Length::FillPortion(1)),
+            toolbar_row.width(Length::Fill),
             right_window_controls,
         ]
         .align_y(Alignment::Center)
@@ -2838,6 +2961,80 @@ fn view_unsaved_confirm_modal(state: &State) -> Element<'_, Message> {
             radius: 12.0.into(),
             width: 1.0,
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.6),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 24.0,
+        },
+        ..container::Style::default()
+    });
+
+    container(center(card).width(Length::Fill).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn view_swift_missing_modal<'a>() -> Element<'a, Message> {
+    let logo = svg(svg::Handle::from_memory(crate::assets::NCODE_LOGO_SVG))
+        .width(48)
+        .height(48);
+
+    let card = container(
+        column![
+            center(logo).width(Length::Fill),
+            text("Swift Is Not Installed")
+                .size(14)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_PRIMARY)
+                .align_x(iced::alignment::Horizontal::Center)
+                .width(Length::Fill),
+            container(
+                text("Ncode needs Swift to build and run Swift projects. You can still edit code without it.")
+                    .size(12)
+                    .color(theme::TEXT_MUTED)
+                    .align_x(iced::alignment::Horizontal::Center)
+            )
+            .max_width(320)
+            .width(Length::Fill),
+            row![
+                space().width(Length::Fill),
+                button(text("Not Now").size(12).color(theme::TEXT_PRIMARY))
+                    .padding([6, 14])
+                    .style(theme::secondary_button_style)
+                    .on_press(Message::SwiftInstallDismissed),
+                button(
+                    text("Install Swift…")
+                        .size(12)
+                        .font(theme::semibold_font())
+                        .color(Color::WHITE)
+                )
+                .padding([6, 14])
+                .style(theme::primary_button_style)
+                .on_press(Message::SwiftInstallOpenWebsite),
+            ]
+            .spacing(8),
+        ]
+        .spacing(16)
+        .padding([20, 24]),
+    )
+    .width(380)
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(
+            34.0 / 255.0,
+            36.0 / 255.0,
+            44.0 / 255.0,
+            0.96,
+        ))),
+        border: Border {
+            radius: 12.0.into(),
+            width: 1.0,
+            color: theme::BORDER_SUBTLE,
         },
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.6),

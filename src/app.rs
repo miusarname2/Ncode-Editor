@@ -2,6 +2,7 @@
 
 use crate::services::project_gen::{create_project_on_disk, NewProjectConfig};
 use crate::services::{dialogs, git, terminal};
+use crate::services::project_kind;
 use crate::templates::PlatformTab;
 use crate::views::ide::workspace;
 use crate::views::{clone_dialog, project_wizard, welcome};
@@ -423,6 +424,8 @@ pub struct IdeState {
     pub build_issues: Vec<terminal::BuildIssue>,
     // Real Xcode project.pbxproj settings
     pub pbx_settings: Option<terminal::PbxSettings>,
+    // Detected project kind (populated on open).
+    pub project_kind: Option<project_kind::ProjectDetection>,
 }
 
 impl IdeState {
@@ -479,6 +482,10 @@ impl IdeState {
         let pbx_settings = project_path
             .as_deref()
             .and_then(|p| terminal::load_pbx_settings(p, project_name));
+
+        let detected_kind = project_path
+            .as_deref()
+            .map(project_kind::detect_project_kind);
 
         Self {
             project_name: project_name.to_string(),
@@ -549,6 +556,7 @@ impl IdeState {
             running_pid: Arc::new(Mutex::new(None)),
             build_issues: Vec::new(),
             pbx_settings,
+            project_kind: detected_kind,
         }
     }
 
@@ -1235,6 +1243,8 @@ pub struct State {
     pub clone_form: CloneFormState,
     pub wizard: WizardState,
     pub ide: IdeState,
+    pub swift_status: Option<crate::services::swift_env::SwiftStatus>,
+    pub swift_modal_dismissed: bool,
 }
 
 impl Default for State {
@@ -1247,8 +1257,20 @@ impl Default for State {
             clone_form: CloneFormState::new(),
             wizard: WizardState::default(),
             ide: IdeState::new("CursoiOS", None, false),
+            swift_status: None,
+            swift_modal_dismissed: false,
         }
     }
+}
+
+/// Boot function: initialises state and launches the Swift environment check in the background.
+pub fn boot() -> (State, Task<Message>) {
+    let state = State::default();
+    let task = Task::perform(
+        async { crate::services::swift_env::check_swift() },
+        Message::SwiftCheckFinished,
+    );
+    (state, task)
 }
 
 #[derive(Debug, Clone)]
@@ -1386,6 +1408,10 @@ pub enum Message {
     IdeEditorAction(text_editor::Action),
     IdeRunProject,
     IdeStopProject,
+    // Swift environment
+    SwiftCheckFinished(crate::services::swift_env::SwiftStatus),
+    SwiftInstallDismissed,
+    SwiftInstallOpenWebsite,
 }
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -2369,7 +2395,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 .project_path
                 .clone()
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let cmd = terminal::detect_run_command(&cwd, state.ide.selected_path.as_ref());
+            let cmd = terminal::detect_run_command(
+                &cwd,
+                state.ide.selected_path.as_ref(),
+                state.ide.project_kind.as_ref().map(|d| &d.primary),
+            );
             state.ide.is_running = true;
             state.ide.terminal_visible = true;
             state.ide.terminal_running = true;
@@ -2384,6 +2414,16 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.ide.is_running = false;
             state.ide.terminal_running = false;
             state.ide.build_status = "Stopped".into();
+        }
+        Message::SwiftCheckFinished(status) => {
+            state.swift_status = Some(status);
+        }
+        Message::SwiftInstallDismissed => {
+            state.swift_modal_dismissed = true;
+        }
+        Message::SwiftInstallOpenWebsite => {
+            state.swift_modal_dismissed = true;
+            crate::services::swift_env::open_swift_install_page();
         }
     }
 

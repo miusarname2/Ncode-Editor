@@ -120,7 +120,45 @@ pub fn kill_process_by_pid(pid_slot: &Arc<Mutex<Option<u32>>>) {
 }
 
 /// Detects the best run command for the current project directory/file.
-pub fn detect_run_command(root: &Path, active_file: Option<&PathBuf>) -> String {
+///
+/// When `kind` is provided it takes priority over file-based heuristics.
+pub fn detect_run_command(
+    root: &Path,
+    active_file: Option<&PathBuf>,
+    kind: Option<&crate::services::project_kind::ProjectKind>,
+) -> String {
+    use crate::services::project_kind::ProjectKind;
+
+    if let Some(k) = kind {
+        match k {
+            ProjectKind::Angular => {
+                // Prefer `ng serve` via the npm script if declared, else fall back to ng serve.
+                if package_json_has_script(root, "ng serve") {
+                    return "npm run start".into();
+                }
+                return "ng serve".into();
+            }
+            ProjectKind::NextJs => {
+                if package_json_has_script(root, "dev") {
+                    return "npm run dev".into();
+                }
+                return "npm run build".into();
+            }
+            ProjectKind::NodeGeneric => return "npm start".into(),
+            ProjectKind::Rust => return "cargo run".into(),
+            ProjectKind::SwiftPackage => return "swift run".into(),
+            ProjectKind::Python => {
+                if root.join("main.py").exists() {
+                    return "python main.py".into();
+                }
+                return "python -m main".into();
+            }
+            // For Xcode kinds and PlainFolder fall through to file-based logic.
+            _ => {}
+        }
+    }
+
+    // File-based fallbacks (also used when kind is None or unmatched).
     if root.join("Cargo.toml").exists() {
         return "cargo run".into();
     }
@@ -146,6 +184,14 @@ pub fn detect_run_command(root: &Path, active_file: Option<&PathBuf>) -> String 
         return "python main.py".into();
     }
     "Write-Output 'No runnable manifest (Cargo.toml, package.json, Package.swift) found.'".into()
+}
+
+/// Quick check whether `package.json` at `root` lists a given script name.
+fn package_json_has_script(root: &Path, script_name: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(root.join("package.json")) else {
+        return false;
+    };
+    text.contains(&format!("\"{script_name}\""))
 }
 
 /// Initializes a new Git repository (`git init -b main`) in `root`.

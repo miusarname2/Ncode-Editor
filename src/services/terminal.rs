@@ -210,6 +210,43 @@ pub fn read_git_status(root: &Path) -> HashMap<PathBuf, char> {
     map
 }
 
+#[derive(Debug, Clone)]
+pub struct GitCommit {
+    pub hash: String,
+    pub message: String,
+    pub author: String,
+    pub time: String,
+}
+
+/// Reads recent commits via `git log -n 30`.
+pub fn read_git_log(root: &Path) -> Vec<GitCommit> {
+    if !root.join(".git").exists() {
+        return Vec::new();
+    }
+    let Ok(output) = Command::new("git")
+        .args(["log", "-n", "30", "--pretty=format:%h|%s|%an|%ar"])
+        .current_dir(root)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(4, '|');
+            Some(GitCommit {
+                hash: parts.next()?.to_string(),
+                message: parts.next()?.to_string(),
+                author: parts.next()?.to_string(),
+                time: parts.next()?.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// Parses compiler/build errors & warnings from terminal output (`file:line:col: error|warning: msg`
 /// and Rust `--> file:line:col` diagnostics).
 pub fn parse_build_issues(output: &str, root: &Path) -> Vec<BuildIssue> {

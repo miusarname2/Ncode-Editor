@@ -208,6 +208,14 @@ pub struct SearchMatch {
     pub line_preview: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct Bookmark {
+    pub path: PathBuf,
+    pub rel_path: String,
+    pub line: usize,
+    pub preview: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextAction {
     Cut,
@@ -216,6 +224,7 @@ pub enum ContextAction {
     SelectAll,
     DuplicateLine,
     ToggleComment,
+    ToggleBookmark,
     InsertSwiftUIView,
     InsertSwiftUIPreview,
     SaveFile,
@@ -371,8 +380,12 @@ pub struct IdeState {
     pub cursor_position: Point,
     pub context_menu: Option<Point>,
     pub active_navigator_tab: usize,
+    pub source_control_tab: usize,
+    pub reports_tab: usize,
+    pub bookmarks: Vec<Bookmark>,
     pub git_branch: Option<String>,
     pub git_status_map: HashMap<PathBuf, char>,
+    pub git_commits: Vec<terminal::GitCommit>,
     pub git_commit_msg: String,
     pub build_status: String,
     pub is_running: bool,
@@ -495,8 +508,12 @@ impl IdeState {
             cursor_position: Point::ORIGIN,
             context_menu: None,
             active_navigator_tab: 0,
+            source_control_tab: 0,
+            reports_tab: 0,
+            bookmarks: Vec::new(),
             git_branch,
             git_status_map,
+            git_commits: Vec::new(),
             git_commit_msg: String::new(),
             build_status: "Ready".into(),
             is_running: false,
@@ -632,6 +649,38 @@ impl IdeState {
         if self.in_file_find_open {
             self.recompute_in_file_matches();
         }
+    }
+
+    pub fn toggle_bookmark_at_cursor(&mut self) {
+        let Some(ref path) = self.selected_path else {
+            return;
+        };
+        let line_1 = self.active_content().cursor().position.line + 1;
+        if let Some(pos) = self.bookmarks.iter().position(|b| &b.path == path && b.line == line_1) {
+            self.bookmarks.remove(pos);
+            return;
+        }
+        let rel_path = self
+            .project_path
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.current_file_name.clone());
+        let text = self.active_content().text();
+        let preview = text
+            .lines()
+            .nth(line_1.saturating_sub(1))
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(55)
+            .collect();
+        self.bookmarks.push(Bookmark {
+            path: path.clone(),
+            rel_path,
+            line: line_1,
+            preview,
+        });
     }
 
     pub fn recompute_open_quickly(&mut self) {
@@ -1310,7 +1359,11 @@ pub enum Message {
     IdeTerminalRunCommand,
     IdeTerminalClear,
     IdeTerminalStreamEvent(terminal::TerminalEvent),
-    // Git Source Control
+    // Git Source Control & Bookmarks & Reports
+    IdeSourceControlTab(usize),
+    IdeReportsTab(usize),
+    IdeToggleBookmark,
+    IdeRemoveBookmark(usize),
     IdeGitStatusLoaded(HashMap<PathBuf, char>),
     IdeGitInit,
     IdeGitCommitMsgChanged(String),
@@ -1856,6 +1909,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                         state.ide.toggle_comment_current();
                     }
                 }
+                ContextAction::ToggleBookmark => {
+                    state.ide.toggle_bookmark_at_cursor();
+                }
                 ContextAction::InsertSwiftUIView => {
                     if state.ide.active_readonly_reason().is_none() {
                         let snippet = "\nstruct NewSubview: View {\n    var body: some View {\n        VStack(spacing: 12) {\n            Text(\"Hello\")\n        }\n        .padding()\n    }\n}\n";
@@ -2088,6 +2144,20 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
         }
+        Message::IdeSourceControlTab(idx) => {
+            state.ide.source_control_tab = idx;
+        }
+        Message::IdeReportsTab(idx) => {
+            state.ide.reports_tab = idx;
+        }
+        Message::IdeToggleBookmark => {
+            state.ide.toggle_bookmark_at_cursor();
+        }
+        Message::IdeRemoveBookmark(idx) => {
+            if idx < state.ide.bookmarks.len() {
+                state.ide.bookmarks.remove(idx);
+            }
+        }
         Message::IdeGitStatusLoaded(map) => {
             state.ide.git_status_map = map;
         }
@@ -2170,6 +2240,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::IdeNavigatorTab(idx) => {
             state.ide.active_navigator_tab = idx;
+            if idx == 6
+                && let Some(ref root) = state.ide.project_path
+            {
+                state.ide.git_commits = terminal::read_git_log(root);
+            }
         }
         Message::IdeFilterChanged(filter) => {
             state.ide.sidebar_filter = filter;

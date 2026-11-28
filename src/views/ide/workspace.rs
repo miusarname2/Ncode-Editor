@@ -433,24 +433,25 @@ fn native_close_btn<'a>(on_press: Message) -> Element<'a, Message> {
 }
 
 fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
-    // 1. Xcode Top Navigator Tab Bar (Folder, Bookmark, Search, Issue, Test, Report)
-    let nav_icons: [(&[u8], usize); 6] = [
+    // 1. Xcode Top Navigator Tab Bar (Project, Source Control, Bookmarks, Search, Issue, Test, Reports)
+    let nav_icons: [(&[u8], usize); 7] = [
         (assets::ICON_NAV_FOLDER_SVG, 0),
-        (assets::ICON_NAV_BOOKMARK_SVG, 1),
-        (assets::ICON_NAV_SEARCH_SVG, 2),
-        (assets::ICON_NAV_ISSUE_SVG, 3),
-        (assets::ICON_NAV_TEST_SVG, 4),
-        (assets::ICON_NAV_REPORT_SVG, 5),
+        (assets::ICON_BRANCH_SVG, 1),
+        (assets::ICON_NAV_BOOKMARK_SVG, 2),
+        (assets::ICON_NAV_SEARCH_SVG, 3),
+        (assets::ICON_NAV_ISSUE_SVG, 4),
+        (assets::ICON_NAV_TEST_SVG, 5),
+        (assets::ICON_NAV_REPORT_SVG, 6),
     ];
 
-    let mut nav_tab_row = row![].spacing(2).align_y(Alignment::Center);
+    let mut nav_tab_row = row![].spacing(1).align_y(Alignment::Center);
     for (icon_bytes, idx) in nav_icons {
         let is_active = state.ide.active_navigator_tab == idx;
         let btn = button(
             center(
                 svg(svg::Handle::from_memory(icon_bytes))
-                    .width(13)
-                    .height(13)
+                    .width(12.5)
+                    .height(12.5)
                     .style(move |_theme, _status| svg::Style {
                         color: Some(if is_active {
                             theme::ACCENT_BLUE
@@ -459,7 +460,7 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
                         }),
                     }),
             )
-            .width(30)
+            .width(28)
             .height(24),
         )
         .padding(0)
@@ -682,19 +683,18 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
 
     let sidebar_w = state.ide.sidebar_width;
 
-    let sidebar_body: Element<'_, Message> = if state.ide.active_navigator_tab == 1 {
-        view_git_source_control_panel(state)
-    } else if state.ide.active_navigator_tab == 2 {
-        view_find_replace_panel(state)
-    } else if state.ide.active_navigator_tab == 3 {
-        view_issues_panel(state)
-    } else {
-        column![
+    let sidebar_body: Element<'_, Message> = match state.ide.active_navigator_tab {
+        1 => view_git_source_control_panel(state),
+        2 => view_bookmarks_panel(state),
+        3 => view_find_replace_panel(state),
+        4 => view_issues_panel(state),
+        6 => view_reports_commit_panel(state),
+        _ => column![
             scrollable(file_tree_col).height(Length::Fill),
             filter_bar,
         ]
         .height(Length::Fill)
-        .into()
+        .into(),
     };
 
     container(
@@ -890,6 +890,52 @@ fn view_git_source_control_panel(state: &State) -> Element<'_, Message> {
         .as_deref()
         .unwrap_or("main");
 
+    let sc_tabs = container(
+        center(
+            row![
+                tab_button("Changes", state.ide.source_control_tab == 0, Message::IdeSourceControlTab(0)),
+                tab_button("Repositories", state.ide.source_control_tab == 1, Message::IdeSourceControlTab(1)),
+            ]
+            .spacing(4),
+        )
+        .width(Length::Fill),
+    )
+    .padding([6, 8]);
+
+    if state.ide.source_control_tab == 1 {
+        let repo_path = state
+            .ide
+            .project_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "Local".into());
+        return column![
+            sc_tabs,
+            container(
+                column![
+                    row![
+                        svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
+                            .width(13)
+                            .height(13)
+                            .style(|_theme, _status| svg::Style { color: Some(theme::ACCENT_BLUE) }),
+                        text(&state.ide.project_name)
+                            .size(12)
+                            .font(theme::semibold_font())
+                            .color(theme::TEXT_PRIMARY),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    text(format!("Branch: {branch_label}")).size(11.5).color(theme::TEXT_MUTED),
+                    text(repo_path).size(10.5).color(theme::TEXT_MUTED),
+                ]
+                .spacing(6)
+                .padding([12, 12]),
+            ),
+        ]
+        .height(Length::Fill)
+        .into();
+    }
+
     let header = container(
         row![
             svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
@@ -948,10 +994,14 @@ fn view_git_source_control_panel(state: &State) -> Element<'_, Message> {
 
     let mut changes_col = column![].spacing(2).padding(padding::left(6).right(6));
     if state.ide.git_status_map.is_empty() {
-        changes_col = changes_col.push(
-            container(text("Working tree clean").size(11.5).color(theme::TEXT_MUTED))
-                .padding([10, 10]),
-        );
+        return column![
+            sc_tabs,
+            center(text("No Changes").size(14).color(theme::TEXT_MUTED))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ]
+        .height(Length::Fill)
+        .into();
     } else {
         let mut sorted: Vec<(&PathBuf, &char)> = state.ide.git_status_map.iter().collect();
         sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -990,12 +1040,168 @@ fn view_git_source_control_panel(state: &State) -> Element<'_, Message> {
     }
 
     column![
+        sc_tabs,
         header,
         actions,
         scrollable(changes_col).height(Length::Fill),
     ]
     .height(Length::Fill)
     .into()
+}
+
+fn view_bookmarks_panel(state: &State) -> Element<'_, Message> {
+    let add_bar = container(
+        row![
+            text("BOOKMARKS")
+                .size(10.5)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_MUTED),
+            space().width(Length::Fill),
+            button(text("+ Add").size(11).color(theme::ACCENT_BLUE))
+                .padding([2, 8])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeToggleBookmark),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 10]);
+
+    if state.ide.bookmarks.is_empty() {
+        return column![
+            add_bar,
+            center(
+                column![
+                    text("No Bookmarks")
+                        .size(14)
+                        .font(theme::semibold_font())
+                        .color(theme::TEXT_MUTED),
+                    text("Click '+ Add' or right-click in editor to add bookmarks")
+                        .size(11)
+                        .color(Color::from_rgb(120.0 / 255.0, 124.0 / 255.0, 134.0 / 255.0)),
+                ]
+                .spacing(4)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill),
+        ]
+        .height(Length::Fill)
+        .into();
+    }
+
+    let mut list_col = column![].spacing(3).padding(padding::left(6).right(6));
+    for (idx, bm) in state.ide.bookmarks.iter().enumerate() {
+        let item_row = row![
+            button(
+                column![
+                    row![
+                        svg(svg::Handle::from_memory(assets::ICON_NAV_BOOKMARK_SVG))
+                            .width(12)
+                            .height(12)
+                            .style(|_theme, _status| svg::Style { color: Some(theme::ACCENT_BLUE) }),
+                        text(&bm.rel_path)
+                            .size(11.5)
+                            .font(theme::semibold_font())
+                            .color(theme::TEXT_PRIMARY),
+                        space().width(Length::Fill),
+                        text(format!(":{}", bm.line)).size(10).color(theme::TEXT_MUTED),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    text(&bm.preview)
+                        .size(10.5)
+                        .font(Font::MONOSPACE)
+                        .color(theme::TEXT_MUTED),
+                ]
+                .spacing(2),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(|_theme, status| sidebar_item_style(false, status))
+            .on_press(Message::IdeJumpToIssue(bm.path.clone(), bm.line)),
+            button(text("×").size(11.5).color(theme::TEXT_MUTED))
+                .padding([4, 6])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeRemoveBookmark(idx)),
+        ]
+        .align_y(Alignment::Center);
+        list_col = list_col.push(item_row);
+    }
+
+    column![add_bar, scrollable(list_col).height(Length::Fill)]
+        .height(Length::Fill)
+        .into()
+}
+
+fn view_reports_commit_panel(state: &State) -> Element<'_, Message> {
+    let tabs = container(
+        center(
+            row![
+                tab_button("Local", state.ide.reports_tab == 0, Message::IdeReportsTab(0)),
+                tab_button("Cloud", state.ide.reports_tab == 1, Message::IdeReportsTab(1)),
+            ]
+            .spacing(4),
+        )
+        .width(Length::Fill),
+    )
+    .padding([6, 8]);
+
+    if state.ide.reports_tab == 1 {
+        return column![
+            tabs,
+            center(text("No Cloud Reports").size(13).color(theme::TEXT_MUTED))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ]
+        .height(Length::Fill)
+        .into();
+    }
+
+    let mut list_col = column![].spacing(4).padding(padding::left(8).right(8).top(4));
+    if state.ide.git_commits.is_empty() {
+        list_col = list_col.push(
+            container(text("No commits found in this workspace.").size(11.5).color(theme::TEXT_MUTED))
+                .padding([12, 8]),
+        );
+    } else {
+        for c in &state.ide.git_commits {
+            list_col = list_col.push(
+                container(
+                    column![
+                        row![
+                            text(&c.hash)
+                                .size(10.5)
+                                .font(Font::MONOSPACE)
+                                .color(theme::ACCENT_BLUE),
+                            space().width(Length::Fill),
+                            text(&c.time).size(10).color(theme::TEXT_MUTED),
+                        ]
+                        .align_y(Alignment::Center),
+                        text(&c.message)
+                            .size(11.5)
+                            .font(theme::semibold_font())
+                            .color(theme::TEXT_PRIMARY),
+                        text(&c.author).size(10).color(theme::TEXT_MUTED),
+                    ]
+                    .spacing(2),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(|_theme| container::Style {
+                    border: Border {
+                        width: 1.0,
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.05),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+    }
+
+    column![tabs, scrollable(list_col).height(Length::Fill)]
+        .height(Length::Fill)
+        .into()
 }
 
 fn view_issues_panel(state: &State) -> Element<'_, Message> {
@@ -2526,6 +2732,7 @@ fn view_context_menu_overlay(state: &State, pos: iced::Point) -> Element<'_, Mes
         context_menu_divider(),
         context_menu_item("Duplicate Line/Sel", "Ctrl+D", true, ContextAction::DuplicateLine),
         context_menu_item("Toggle Comment", "Ctrl+/", true, ContextAction::ToggleComment),
+        context_menu_item("Toggle Bookmark", "", true, ContextAction::ToggleBookmark),
     ]
     .spacing(2)
     .padding(5);

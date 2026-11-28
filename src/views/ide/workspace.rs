@@ -2543,32 +2543,61 @@ fn view_goto_line_bar(state: &State) -> Element<'_, Message> {
 }
 
 fn view_terminal_drawer(state: &State) -> Element<'_, Message> {
+    let issues_count = state.ide.build_issues.len();
+    let problems_label = if issues_count > 0 {
+        format!("Problems ({issues_count})")
+    } else {
+        "Problems".to_string()
+    };
+
+    let tab_btn = |label: String, idx: usize| {
+        let is_active = state.ide.terminal_tab == idx;
+        button(
+            text(label)
+                .size(11.5)
+                .font(if is_active { theme::semibold_font() } else { theme::system_ui_font() })
+                .color(if is_active { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED }),
+        )
+        .padding([4, 10])
+        .style(move |_theme, status| {
+            let bg = if is_active {
+                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08)))
+            } else if matches!(status, button::Status::Hovered) {
+                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)))
+            } else {
+                None
+            };
+            button::Style {
+                background: bg,
+                border: border::rounded(4),
+                ..button::Style::default()
+            }
+        })
+        .on_press(Message::IdeTerminalTab(idx))
+    };
+
+    let shell_name = if cfg!(target_os = "windows") { "pwsh" } else { "bash" };
+
     let mut header_row = row![
-        svg(svg::Handle::from_memory(assets::ICON_MAT_SHELL_SVG))
-            .width(13)
-            .height(13),
-        text("POWERSHELL")
-            .size(10.5)
-            .font(theme::semibold_font())
-            .color(Color::from_rgb(96.0 / 255.0, 175.0 / 255.0, 250.0 / 255.0)),
+        tab_btn(problems_label, 0),
+        tab_btn("Output".into(), 1),
+        tab_btn("Debug Console".into(), 2),
+        tab_btn("Terminal".into(), 3),
+        space().width(Length::Fill),
+        row![
+            svg(svg::Handle::from_memory(assets::ICON_MAT_SHELL_SVG)).width(12).height(12),
+            text(shell_name).size(11).color(theme::TEXT_MUTED),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
     ]
-    .spacing(6)
+    .spacing(4)
     .align_y(Alignment::Center);
 
     if state.ide.terminal_running {
         header_row = header_row.push(
-            text("• Running")
-                .size(10.5)
-                .color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
-        );
-    }
-
-    header_row = header_row.push(space().width(Length::Fill));
-
-    if state.ide.terminal_running {
-        header_row = header_row.push(
-            button(text("Stop").size(10.5).color(theme::ERROR_RED))
-                .padding([2, 8])
+            button(text("◼ Stop").size(10.5).color(theme::ERROR_RED))
+                .padding([3, 8])
                 .style(theme::action_row_style)
                 .on_press(Message::IdeStopProject),
         );
@@ -2576,10 +2605,26 @@ fn view_terminal_drawer(state: &State) -> Element<'_, Message> {
 
     header_row = header_row
         .push(
-            button(text("Clear").size(10.5).color(theme::TEXT_MUTED))
-                .padding([2, 8])
+            button(text("+").size(13).color(theme::TEXT_MUTED))
+                .padding([2, 6])
                 .style(theme::action_row_style)
                 .on_press(Message::IdeTerminalClear),
+        )
+        .push(
+            button(text("Clear").size(10.5).color(theme::TEXT_MUTED))
+                .padding([3, 7])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeTerminalClear),
+        )
+        .push(
+            button(
+                text(if state.ide.terminal_maximized { "⌄" } else { "⌃" })
+                    .size(12)
+                    .color(theme::TEXT_MUTED),
+            )
+            .padding([2, 6])
+            .style(theme::action_row_style)
+            .on_press(Message::IdeToggleTerminalMaximize),
         )
         .push(
             button(text("✕").size(11).color(theme::TEXT_MUTED))
@@ -2590,64 +2635,141 @@ fn view_terminal_drawer(state: &State) -> Element<'_, Message> {
 
     let header = container(header_row)
         .width(Length::Fill)
-        .padding([5, 12])
+        .padding([4, 10])
         .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgb(24.0 / 255.0, 34.0 / 255.0, 52.0 / 255.0))),
+            background: Some(Background::Color(Color::from_rgb(24.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0))),
             border: Border {
                 width: 1.0,
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
                 ..Border::default()
             },
             ..container::Style::default()
         });
 
-    let output_scroll = scrollable(
-        container(
-            text(&state.ide.terminal_output)
-                .size(11.5)
-                .font(Font::MONOSPACE)
-                .color(Color::from_rgb(225.0 / 255.0, 232.0 / 255.0, 244.0 / 255.0)),
-        )
-        .padding([8, 12])
-        .width(Length::Fill),
-    )
-    .height(Length::Fill);
+    let body: Element<'_, Message> = match state.ide.terminal_tab {
+        0 => {
+            // Problems tab
+            let mut pcol = column![].spacing(3).padding([8, 12]);
+            if state.ide.build_issues.is_empty() {
+                pcol = pcol.push(
+                    text("No problems have been detected in the workspace.")
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                );
+            } else {
+                for issue in &state.ide.build_issues {
+                    let is_err = issue.severity == terminal::IssueSeverity::Error;
+                    let color = if is_err {
+                        theme::ERROR_RED
+                    } else {
+                        Color::from_rgb(245.0 / 255.0, 180.0 / 255.0, 60.0 / 255.0)
+                    };
+                    pcol = pcol.push(
+                        button(
+                            row![
+                                text(if is_err { "●" } else { "▲" }).size(10).color(color),
+                                text(&issue.rel_file).size(11.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+                                text(format!("[{}, {}]", issue.line, issue.col)).size(11).color(theme::TEXT_MUTED),
+                                text(&issue.message).size(11.5).color(theme::TEXT_MUTED),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([4, 6])
+                        .style(|_theme, status| sidebar_item_style(false, status))
+                        .on_press(Message::IdeJumpToIssue(issue.file.clone(), issue.line)),
+                    );
+                }
+            }
+            scrollable(pcol).height(Length::Fill).into()
+        }
+        1 | 2 => {
+            // Output / Debug Console
+            scrollable(
+                container(
+                    text(&state.ide.terminal_output)
+                        .size(12)
+                        .font(Font::MONOSPACE)
+                        .color(theme::TEXT_MUTED),
+                )
+                .padding([10, 14])
+                .width(Length::Fill),
+            )
+            .height(Length::Fill)
+            .into()
+        }
+        _ => {
+            // Terminal tab: seamless VS Code-style dark console with inline prompt
+            let cwd_display = state
+                .ide
+                .project_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "~".into());
+            let prompt_prefix = if cfg!(target_os = "windows") {
+                format!("PS {cwd_display}>")
+            } else {
+                format!("{cwd_display} $")
+            };
 
-    let cmd_bar = container(
-        row![
-            text("PS>").size(11.5).font(Font::MONOSPACE).color(Color::from_rgb(96.0 / 255.0, 175.0 / 255.0, 250.0 / 255.0)),
-            text_input("PowerShell command (e.g. cargo check, git status, ls)...", &state.ide.terminal_command)
-                .size(12)
-                .font(Font::MONOSPACE)
-                .padding([4, 8])
-                .style(theme::input_style)
-                .on_input(Message::IdeTerminalCommandChanged)
-                .on_submit(Message::IdeTerminalRunCommand),
-            button(text("Run").size(11).font(theme::semibold_font()).color(Color::WHITE))
-                .padding([4, 12])
-                .style(theme::primary_button_style)
-                .on_press(Message::IdeTerminalRunCommand),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .padding([6, 12]);
+            let output_scroll = scrollable(
+                container(
+                    text(&state.ide.terminal_output)
+                        .size(12)
+                        .font(Font::MONOSPACE)
+                        .color(Color::from_rgb(204.0 / 255.0, 204.0 / 255.0, 204.0 / 255.0)),
+                )
+                .padding(padding::top(8).left(14).right(14).bottom(2))
+                .width(Length::Fill),
+            )
+            .height(Length::Fill);
 
-    container(
-        column![header, output_scroll, cmd_bar].height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(195)
-    .style(|_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgb(13.0 / 255.0, 20.0 / 255.0, 34.0 / 255.0))),
-        border: Border {
-            width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-            ..Border::default()
-        },
-        ..container::Style::default()
-    })
-    .into()
+            let inline_prompt = container(
+                row![
+                    text(prompt_prefix)
+                        .size(12)
+                        .font(Font::MONOSPACE)
+                        .color(Color::from_rgb(130.0 / 255.0, 185.0 / 255.0, 1.0)),
+                    text_input("", &state.ide.terminal_command)
+                        .size(12)
+                        .font(Font::MONOSPACE)
+                        .padding([2, 6])
+                        .style(|_theme, _status| text_input::Style {
+                            background: Background::Color(Color::TRANSPARENT),
+                            border: Border::default(),
+                            icon: theme::TEXT_MUTED,
+                            placeholder: Color::from_rgb(100.0 / 255.0, 104.0 / 255.0, 114.0 / 255.0),
+                            value: Color::from_rgb(230.0 / 255.0, 230.0 / 255.0, 235.0 / 255.0),
+                            selection: theme::ACCENT_BLUE,
+                        })
+                        .on_input(Message::IdeTerminalCommandChanged)
+                        .on_submit(Message::IdeTerminalRunCommand),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding(padding::top(2).bottom(8).left(14).right(14));
+
+            column![output_scroll, inline_prompt].height(Length::Fill).into()
+        }
+    };
+
+    let height = if state.ide.terminal_maximized { 330 } else { 195 };
+
+    container(column![header, body].height(Length::Fill))
+        .width(Length::Fill)
+        .height(height)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(22.0 / 255.0, 22.0 / 255.0, 24.0 / 255.0))),
+            border: Border {
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn view_unsaved_confirm_modal(state: &State) -> Element<'_, Message> {

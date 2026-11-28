@@ -414,6 +414,8 @@ pub struct IdeState {
     pub active_symbols: Vec<(String, usize)>,
     // Integrated PowerShell Terminal & Issues
     pub terminal_visible: bool,
+    pub terminal_tab: usize,
+    pub terminal_maximized: bool,
     pub terminal_output: String,
     pub terminal_command: String,
     pub terminal_running: bool,
@@ -539,7 +541,9 @@ impl IdeState {
             open_quickly_results: Vec::new(),
             active_symbols: terminal::extract_symbols(&loaded_code, "swift"),
             terminal_visible: false,
-            terminal_output: String::from("Windows PowerShell Integrated Terminal Ready.\n"),
+            terminal_tab: 3, // Terminal
+            terminal_maximized: false,
+            terminal_output: String::from("PowerShell 7 / Windows PowerShell\n"),
             terminal_command: String::new(),
             terminal_running: false,
             running_pid: Arc::new(Mutex::new(None)),
@@ -1355,6 +1359,8 @@ pub enum Message {
     IdeJumpToIssue(PathBuf, usize),
     // Integrated Terminal
     IdeToggleTerminal,
+    IdeTerminalTab(usize),
+    IdeToggleTerminalMaximize,
     IdeTerminalCommandChanged(String),
     IdeTerminalRunCommand,
     IdeTerminalClear,
@@ -2091,6 +2097,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::IdeToggleTerminal => {
             state.ide.terminal_visible = !state.ide.terminal_visible;
+        }
+        Message::IdeTerminalTab(idx) => {
+            state.ide.terminal_tab = idx;
+        }
+        Message::IdeToggleTerminalMaximize => {
+            state.ide.terminal_maximized = !state.ide.terminal_maximized;
         }
         Message::IdeTerminalCommandChanged(cmd) => {
             state.ide.terminal_command = cmd;

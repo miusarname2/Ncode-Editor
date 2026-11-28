@@ -1,4 +1,5 @@
-//! Integrated terminal streaming runner, Git status/commit helpers, and Xcode pbxproj reader/writer.
+//! Integrated PowerShell/shell streaming runner, process kill, Git helpers,
+//! compiler issue parser, symbol extractor, and Xcode pbxproj reader/writer.
 
 use iced::futures::Stream;
 use iced::stream;
@@ -6,21 +7,39 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
+    Started(u32),
     Output(String),
     Exited(i32),
 }
 
-/// Spawns a shell command in `cwd` and streams stdout/stderr lines in real time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueSeverity {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildIssue {
+    pub file: PathBuf,
+    pub rel_file: String,
+    pub line: usize,
+    pub col: usize,
+    pub severity: IssueSeverity,
+    pub message: String,
+}
+
+/// Spawns PowerShell (on Windows) or sh/bash (on Unix) in `cwd` and streams stdout/stderr live.
 pub fn run_shell_command(command: String, cwd: PathBuf) -> impl Stream<Item = TerminalEvent> {
     stream::channel(128, async move |mut sender| {
         std::thread::spawn(move || {
             #[cfg(target_os = "windows")]
             let mut cmd = {
-                let mut c = Command::new("cmd");
-                c.args(["/C", &command]);
+                let mut c = Command::new("powershell.exe");
+                c.args(["-NoLogo", "-NoProfile", "-Command", &command]);
                 c
             };
             #[cfg(not(target_os = "windows"))]
@@ -36,36 +55,68 @@ pub fn run_shell_command(command: String, cwd: PathBuf) -> impl Stream<Item = Te
 
             let Ok(mut child) = cmd.spawn() else {
                 let _ = sender.try_send(TerminalEvent::Output(format!(
-                    "Failed to spawn command: {command}\n"
+                    "Failed to spawn shell command: {command}\n"
                 )));
                 let _ = sender.try_send(TerminalEvent::Exited(1));
                 return;
             };
 
-            if let Some(stdout) = child.stdout.take() {
+            let _ = sender.try_send(TerminalEvent::Started(child.id()));
+
+            let stdout_handle = child.stdout.take().map(|stdout| {
                 let mut s_tx = sender.clone();
                 std::thread::spawn(move || {
                     let reader = BufReader::new(stdout);
                     for line in reader.lines().map_while(Result::ok) {
                         let _ = s_tx.try_send(TerminalEvent::Output(format!("{line}\n")));
                     }
-                });
-            }
+                })
+            });
 
-            if let Some(stderr) = child.stderr.take() {
+            let stderr_handle = child.stderr.take().map(|stderr| {
                 let mut e_tx = sender.clone();
                 std::thread::spawn(move || {
                     let reader = BufReader::new(stderr);
                     for line in reader.lines().map_while(Result::ok) {
                         let _ = e_tx.try_send(TerminalEvent::Output(format!("{line}\n")));
                     }
-                });
-            }
+                })
+            });
 
             let code = child.wait().map(|s| s.code().unwrap_or(0)).unwrap_or(1);
+            if let Some(h) = stdout_handle {
+                let _ = h.join();
+            }
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
             let _ = sender.try_send(TerminalEvent::Exited(code));
         });
     })
+}
+
+/// Kills a running child process tree by PID.
+pub fn kill_process_by_pid(pid_slot: &Arc<Mutex<Option<u32>>>) {
+    if let Ok(mut guard) = pid_slot.lock()
+        && let Some(pid) = guard.take()
+    {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
 }
 
 /// Detects the best run command for the current project directory/file.
@@ -86,6 +137,7 @@ pub fn detect_run_command(root: &Path, active_file: Option<&PathBuf>) -> String 
         match ext {
             "py" => return format!("python \"{fname}\""),
             "js" => return format!("node \"{fname}\""),
+            "ps1" => return format!("& \"{fname}\""),
             "sh" => return format!("sh \"{fname}\""),
             _ => {}
         }
@@ -93,10 +145,34 @@ pub fn detect_run_command(root: &Path, active_file: Option<&PathBuf>) -> String 
     if root.join("main.py").exists() {
         return "python main.py".into();
     }
-    "echo \"No runnable build manifest (Cargo.toml, package.json, Package.swift) found in project.\"".into()
+    "Write-Output 'No runnable manifest (Cargo.toml, package.json, Package.swift) found.'".into()
 }
 
-/// Runs `git status --porcelain` and returns a map of relative/canonical path -> status char ('M', 'A', '?', 'D').
+/// Initializes a new Git repository (`git init -b main`) in `root`.
+pub fn git_init(root: &Path) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(["init", "-b", "main"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("Failed to run git init: {e}"))?;
+
+    if out.status.success() {
+        Ok("main".into())
+    } else {
+        let fallback = Command::new("git")
+            .args(["init"])
+            .current_dir(root)
+            .output()
+            .map_err(|e| format!("Failed to run git init: {e}"))?;
+        if fallback.status.success() {
+            Ok("master".into())
+        } else {
+            Err(String::from_utf8_lossy(&fallback.stderr).to_string())
+        }
+    }
+}
+
+/// Runs `git status --porcelain` and returns a map of path -> status char ('M', 'A', 'U', 'D').
 pub fn read_git_status(root: &Path) -> HashMap<PathBuf, char> {
     let mut map = HashMap::new();
     if !root.join(".git").exists() {
@@ -132,6 +208,125 @@ pub fn read_git_status(root: &Path) -> HashMap<PathBuf, char> {
         map.insert(root.join(rel), status);
     }
     map
+}
+
+/// Parses compiler/build errors & warnings from terminal output (`file:line:col: error|warning: msg`
+/// and Rust `--> file:line:col` diagnostics).
+pub fn parse_build_issues(output: &str, root: &Path) -> Vec<BuildIssue> {
+    let mut issues = Vec::new();
+    let lines: Vec<&str> = output.lines().collect();
+
+    for (idx, &raw) in lines.iter().enumerate() {
+        let line = raw.trim();
+
+        // Format 1: file:line:col: error|warning: message (swiftc / clang / xcodebuild)
+        if let Some((loc, msg_part)) = line.split_once(": error: ").or_else(|| line.split_once(": warning: ")) {
+            let severity = if line.contains(": error: ") {
+                IssueSeverity::Error
+            } else {
+                IssueSeverity::Warning
+            };
+            if let Some((file_str, l_num, c_num)) = parse_file_line_col(loc) {
+                let full_path = resolve_issue_path(root, file_str);
+                let rel = full_path
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| file_str.to_string());
+                issues.push(BuildIssue {
+                    file: full_path,
+                    rel_file: rel,
+                    line: l_num,
+                    col: c_num,
+                    severity,
+                    message: msg_part.trim().to_string(),
+                });
+                continue;
+            }
+        }
+
+        // Format 2: Rust `--> src\app.rs:123:45` with preceding `error` / `warning` line
+        if let Some(loc) = line.strip_prefix("--> ")
+            && let Some((file_str, l_num, c_num)) = parse_file_line_col(loc)
+        {
+            let prev = idx.checked_sub(1).and_then(|i| lines.get(i)).copied().unwrap_or("");
+            let severity = if prev.trim_start().starts_with("warning") {
+                IssueSeverity::Warning
+            } else {
+                IssueSeverity::Error
+            };
+            let full_path = resolve_issue_path(root, file_str);
+            let rel = full_path
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| file_str.to_string());
+            issues.push(BuildIssue {
+                file: full_path,
+                rel_file: rel,
+                line: l_num,
+                col: c_num,
+                severity,
+                message: prev.trim().to_string(),
+            });
+        }
+    }
+
+    issues
+}
+
+fn parse_file_line_col(loc: &str) -> Option<(&str, usize, usize)> {
+    let mut parts = loc.rsplitn(3, ':');
+    let col_str = parts.next()?;
+    let line_str = parts.next()?;
+    let file_str = parts.next()?;
+    let line_num = line_str.trim().parse::<usize>().ok()?;
+    let col_num = col_str.trim().parse::<usize>().unwrap_or(1);
+    Some((file_str.trim(), line_num, col_num))
+}
+
+fn resolve_issue_path(root: &Path, file_str: &str) -> PathBuf {
+    let p = PathBuf::from(file_str);
+    if p.is_absolute() {
+        p
+    } else {
+        root.join(p)
+    }
+}
+
+/// Extracts top-level symbols (`struct`, `class`, `enum`, `func`, `fn`, `def`) for the Jump Bar.
+pub fn extract_symbols(text: &str, ext: &str) -> Vec<(String, usize)> {
+    let mut syms = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let t = line.trim();
+        let matched = match ext {
+            "swift" => ["struct ", "class ", "enum ", "protocol ", "func ", "extension "]
+                .iter()
+                .find_map(|kw| t.find(kw).map(|pos| &t[pos..])),
+            "rs" => ["fn ", "struct ", "enum ", "trait ", "impl "]
+                .iter()
+                .find_map(|kw| t.find(kw).map(|pos| &t[pos..])),
+            "py" => ["def ", "class "]
+                .iter()
+                .find_map(|kw| t.strip_prefix(kw).map(|_| t)),
+            "js" | "ts" => ["function ", "class "]
+                .iter()
+                .find_map(|kw| t.find(kw).map(|pos| &t[pos..])),
+            _ => None,
+        };
+        if let Some(sig) = matched {
+            let clean: String = sig
+                .split(['{', ':'])
+                .next()
+                .unwrap_or(sig)
+                .trim()
+                .chars()
+                .take(40)
+                .collect();
+            if !clean.is_empty() {
+                syms.push((clean, idx + 1));
+            }
+        }
+    }
+    syms
 }
 
 #[derive(Debug, Clone)]

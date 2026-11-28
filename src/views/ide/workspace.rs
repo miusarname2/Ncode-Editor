@@ -5,9 +5,12 @@
 //!     * If project root is clicked -> Project Settings (General tab, Supported Destinations, Minimum Deployments, Identity, etc.)
 //!     * If code file (ContentView.swift, etc.) is clicked -> Professional Code Editor with gutter, line numbers, active cursor indicator, syntax highlighting + Live iPhone 15 Pro simulator preview.
 
-use crate::app::{ContextAction, FileNode, IdeItem, IdeTab, Message, SplitterKind, State};
+use crate::app::{
+    ContextAction, FileNode, IdeItem, IdeTab, Message, ProjectScope, ProjectTab, SplitterKind,
+    State,
+};
 use crate::assets;
-use crate::services::highlighter;
+use crate::services::{highlighter, terminal};
 use crate::theme;
 use iced::border;
 use iced::font::Font;
@@ -38,6 +41,9 @@ pub fn view(state: &State) -> Element<'_, Message> {
             .push(vertical_splitter(SplitterKind::Sidebar));
     }
     workspace_row = workspace_row.push(view_center_content(state));
+    if state.ide.inspector_visible {
+        workspace_row = workspace_row.push(view_right_inspector(state));
+    }
 
     let content = column![top_toolbar, workspace_row].height(Length::Fill);
 
@@ -58,6 +64,9 @@ pub fn view(state: &State) -> Element<'_, Message> {
     let mut root_stack = stack![base];
     if let Some(menu_pos) = state.ide.context_menu {
         root_stack = root_stack.push(view_context_menu_overlay(state, menu_pos));
+    }
+    if state.ide.open_quickly_open {
+        root_stack = root_stack.push(view_open_quickly_overlay(state));
     }
     if state.ide.pending_close_tab.is_some() || state.ide.pending_close_window {
         root_stack = root_stack.push(view_unsaved_confirm_modal(state));
@@ -234,6 +243,26 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .style(theme::action_row_style)
     .on_press(Message::IdeRefreshTree);
 
+    let inspector_btn = button(
+        center(
+            svg(svg::Handle::from_memory(assets::ICON_CANVAS_TOGGLE_SVG))
+                .width(15)
+                .height(13)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(if state.ide.inspector_visible {
+                        theme::ACCENT_BLUE
+                    } else {
+                        theme::TEXT_MUTED
+                    }),
+                }),
+        )
+        .width(24)
+        .height(22),
+    )
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeToggleInspector);
+
     // Xcode Toolbar occupies left to ~3/4 width, leaving right corner for native caption buttons
     let xcode_toolbar_section = row![
         left_controls,
@@ -241,6 +270,7 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         branch_block,
         space().width(Length::Fill),
         terminal_btn,
+        inspector_btn,
         add_btn,
     ]
     .spacing(8)
@@ -656,6 +686,8 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
         view_git_source_control_panel(state)
     } else if state.ide.active_navigator_tab == 2 {
         view_find_replace_panel(state)
+    } else if state.ide.active_navigator_tab == 3 {
+        view_issues_panel(state)
     } else {
         column![
             scrollable(file_tree_col).height(Length::Fill),
@@ -811,11 +843,52 @@ fn view_find_replace_panel(state: &State) -> Element<'_, Message> {
 }
 
 fn view_git_source_control_panel(state: &State) -> Element<'_, Message> {
+    if state.ide.git_branch.is_none() {
+        return container(
+            column![
+                row![
+                    svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
+                        .width(15)
+                        .height(15)
+                        .style(|_theme, _status| svg::Style {
+                            color: Some(theme::TEXT_MUTED),
+                        }),
+                    text("Source Control")
+                        .size(12.5)
+                        .font(theme::semibold_font())
+                        .color(theme::TEXT_PRIMARY),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+                text("This workspace does not currently have a Git repository initialized.")
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+                button(
+                    center(
+                        text("Initialize Repository")
+                            .size(12)
+                            .font(theme::semibold_font())
+                            .color(Color::WHITE),
+                    )
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([7, 12])
+                .style(theme::primary_button_style)
+                .on_press(Message::IdeGitInit),
+            ]
+            .spacing(12)
+            .padding([16, 14]),
+        )
+        .height(Length::Fill)
+        .into();
+    }
+
     let branch_label = state
         .ide
         .git_branch
         .as_deref()
-        .unwrap_or("No Git Repository");
+        .unwrap_or("main");
 
     let header = container(
         row![
@@ -920,6 +993,87 @@ fn view_git_source_control_panel(state: &State) -> Element<'_, Message> {
         header,
         actions,
         scrollable(changes_col).height(Length::Fill),
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+fn view_issues_panel(state: &State) -> Element<'_, Message> {
+    let errors_count = state
+        .ide
+        .build_issues
+        .iter()
+        .filter(|i| i.severity == terminal::IssueSeverity::Error)
+        .count();
+    let warnings_count = state.ide.build_issues.len().saturating_sub(errors_count);
+
+    let header = container(
+        row![
+            text("ISSUES")
+                .size(11)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_MUTED),
+            space().width(Length::Fill),
+            text(format!("{errors_count} E  {warnings_count} W"))
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 12]);
+
+    let mut list_col = column![].spacing(3).padding(padding::left(6).right(6));
+    if state.ide.build_issues.is_empty() {
+        list_col = list_col.push(
+            container(
+                text("No build errors or warnings.\nRun a build in the PowerShell terminal to see parsed diagnostics.")
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+            )
+            .padding([12, 10]),
+        );
+    } else {
+        for issue in &state.ide.build_issues {
+            let is_err = issue.severity == terminal::IssueSeverity::Error;
+            let badge_color = if is_err {
+                theme::ERROR_RED
+            } else {
+                Color::from_rgb(245.0 / 255.0, 180.0 / 255.0, 60.0 / 255.0)
+            };
+            let btn = button(
+                column![
+                    row![
+                        text(if is_err { "●" } else { "▲" })
+                            .size(10)
+                            .color(badge_color),
+                        text(&issue.rel_file)
+                            .size(11)
+                            .font(theme::semibold_font())
+                            .color(theme::TEXT_PRIMARY),
+                        space().width(Length::Fill),
+                        text(format!("{}:{}", issue.line, issue.col))
+                            .size(10)
+                            .color(theme::TEXT_MUTED),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                    text(&issue.message)
+                        .size(11)
+                        .color(theme::TEXT_MUTED),
+                ]
+                .spacing(2),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(|_theme, status| sidebar_item_style(false, status))
+            .on_press(Message::IdeJumpToIssue(issue.file.clone(), issue.line));
+            list_col = list_col.push(btn);
+        }
+    }
+
+    column![
+        header,
+        scrollable(list_col).height(Length::Fill),
     ]
     .height(Length::Fill)
     .into()
@@ -1107,15 +1261,229 @@ fn sidebar_item_style(is_selected: bool, status: button::Status) -> button::Styl
 fn view_center_content(state: &State) -> Element<'_, Message> {
     if state.ide.show_project_settings {
         view_project_settings(state)
+    } else if state.ide.selected_path.is_none() && state.ide.open_tabs.is_empty() {
+        view_no_editor(state)
     } else {
         view_code_editor_and_canvas(state)
     }
 }
 
+fn view_no_editor(state: &State) -> Element<'_, Message> {
+    let top_bar = container(
+        row![
+            text("No Selection").size(11.5).color(theme::TEXT_MUTED),
+            space().width(Length::Fill),
+        ]
+        .padding([7, 14]),
+    )
+    .width(Length::Fill)
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(31.0 / 255.0, 32.0 / 255.0, 35.0 / 255.0))),
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    let mut col = column![
+        top_bar,
+        container(
+            center(
+                text("No Editor")
+                    .size(16)
+                    .font(theme::semibold_font())
+                    .color(Color::from_rgb(100.0 / 255.0, 104.0 / 255.0, 114.0 / 255.0)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill),
+    ]
+    .height(Length::Fill);
+
+    if state.ide.terminal_visible {
+        col = col.push(view_terminal_drawer(state));
+    }
+
+    container(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(EDITOR_BG)),
+            border: Border {
+                radius: border::bottom_right(theme::WINDOW_RADIUS),
+                width: 0.0,
+                color: Color::TRANSPARENT,
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 // =========================================================================
-// PROJECT SETTINGS VIEW (IMAGE 3)
+// PROJECT & TARGETS SETTINGS VIEW (IMAGES 2, 4, 5, 6, 7, 8, 9)
 // =========================================================================
 fn view_project_settings(state: &State) -> Element<'_, Message> {
+    let is_proj = state.ide.project_scope == ProjectScope::Project;
+    let is_tgt = state.ide.project_scope == ProjectScope::Target;
+
+    let scope_sidebar = container(
+        column![
+            text("PROJECT")
+                .size(10)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_MUTED),
+            button(
+                row![
+                    svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG)).width(14).height(14),
+                    text(&state.ide.project_name)
+                        .size(12)
+                        .color(if is_proj { Color::WHITE } else { theme::TEXT_PRIMARY }),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(move |_theme, status| sidebar_item_style(is_proj, status))
+            .on_press(Message::IdeProjectScope(ProjectScope::Project)),
+            space().height(10),
+            text("TARGETS")
+                .size(10)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_MUTED),
+            button(
+                row![
+                    svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG)).width(14).height(14),
+                    text(&state.ide.project_name)
+                        .size(12)
+                        .color(if is_tgt { Color::WHITE } else { theme::TEXT_PRIMARY }),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(move |_theme, status| sidebar_item_style(is_tgt, status))
+            .on_press(Message::IdeProjectScope(ProjectScope::Target)),
+        ]
+        .spacing(4)
+        .padding([12, 10]),
+    )
+    .width(175)
+    .height(Length::Fill)
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(25.0 / 255.0, 26.0 / 255.0, 28.0 / 255.0))),
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    if is_proj {
+        let proj_tabs = row![
+            tab_button("Info", state.ide.project_tab == ProjectTab::Info, Message::IdeProjectTab(ProjectTab::Info)),
+            tab_button("Build Settings", state.ide.project_tab == ProjectTab::BuildSettings, Message::IdeProjectTab(ProjectTab::BuildSettings)),
+            tab_button("Package Dependencies", state.ide.project_tab == ProjectTab::PackageDependencies, Message::IdeProjectTab(ProjectTab::PackageDependencies)),
+        ]
+        .spacing(6)
+        .padding(padding::left(16).top(10).bottom(8));
+
+        let proj_body: Element<'_, Message> = match state.ide.project_tab {
+            ProjectTab::Info => {
+                let deploy_val = state
+                    .ide
+                    .pbx_settings
+                    .as_ref()
+                    .map(|p| p.deployment_target.as_str())
+                    .unwrap_or("17.4");
+                scrollable(
+                    column![
+                        text("⌵ Deployment Target").size(12.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+                        row![
+                            text("iOS Deployment Target").size(12).color(theme::TEXT_MUTED).width(170),
+                            text_input("", deploy_val)
+                                .size(12)
+                                .padding([3, 8])
+                                .width(100)
+                                .style(theme::input_style)
+                                .on_input(Message::IdePbxDeploymentTargetChanged),
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                        text("⌵ Configurations").size(12.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+                        destination_row(assets::ICON_GENERIC_DOC_SVG, "Debug", "No Configurations Set"),
+                        destination_row(assets::ICON_GENERIC_DOC_SVG, "Release", "No Configurations Set"),
+                        text("⌵ Localizations").size(12.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+                        destination_row(assets::ICON_GENERIC_DOC_SVG, "Base", "0 Files Localized"),
+                        destination_row(assets::ICON_GENERIC_DOC_SVG, "English", "0 Files Localized"),
+                    ]
+                    .spacing(14)
+                    .padding([16, 24]),
+                )
+                .height(Length::Fill)
+                .into()
+            }
+            ProjectTab::BuildSettings => view_build_settings_panel(state),
+            ProjectTab::PackageDependencies => scrollable(
+                column![
+                    text("⌵ Packages (0 items)").size(12.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+                    row![
+                        text("Name").size(11).font(theme::semibold_font()).color(theme::TEXT_MUTED).width(160),
+                        text("Location").size(11).font(theme::semibold_font()).color(theme::TEXT_MUTED).width(220),
+                        text("Dependency Rule").size(11).font(theme::semibold_font()).color(theme::TEXT_MUTED).width(140),
+                    ]
+                    .spacing(12),
+                    container(
+                        center(text("Add packages here").size(12).color(theme::TEXT_MUTED))
+                            .width(Length::Fill)
+                            .height(100),
+                    )
+                    .width(Length::Fill)
+                    .style(|_theme| container::Style {
+                        border: Border {
+                            width: 1.0,
+                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
+                ]
+                .spacing(12)
+                .padding([16, 24]),
+            )
+            .height(Length::Fill)
+            .into(),
+        };
+
+        return container(
+            row![
+                scope_sidebar,
+                column![center(proj_tabs).height(Length::Shrink), proj_body].height(Length::Fill),
+            ]
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(SETTINGS_BG)),
+            border: Border {
+                radius: border::bottom_right(theme::WINDOW_RADIUS),
+                width: 0.0,
+                color: Color::TRANSPARENT,
+            },
+            ..container::Style::default()
+        })
+        .into();
+    }
+
     let tabs_header = row![
         tab_button("General", state.ide.settings_tab == IdeTab::General, Message::IdeSettingsTab(IdeTab::General)),
         tab_button("Signing & Capabilities", state.ide.settings_tab == IdeTab::Signing, Message::IdeSettingsTab(IdeTab::Signing)),
@@ -1240,30 +1608,121 @@ fn view_project_settings(state: &State) -> Element<'_, Message> {
 
     let section_deploy_info = column![deploy_info_title, deploy_info_boxes].spacing(8);
 
-    let body_scroll = scrollable(
-        column![
-            section_destinations,
-            section_deployments,
-            section_identity,
-            section_deploy_info,
-        ]
-        .spacing(24)
-        .padding(padding::left(24).right(24).top(14).bottom(24)),
-    )
-    .height(Length::Fill);
-
-    container(column![tabs_header, body_scroll].height(Length::Fill))
-        .width(Length::Fill)
+    let body_scroll: Element<'_, Message> = if state.ide.settings_tab == IdeTab::BuildSettings {
+        view_build_settings_panel(state)
+    } else {
+        scrollable(
+            column![
+                section_destinations,
+                section_deployments,
+                section_identity,
+                section_deploy_info,
+            ]
+            .spacing(24)
+            .padding(padding::left(24).right(24).top(14).bottom(24)),
+        )
         .height(Length::Fill)
-        .style(|_theme| container::Style {
-            background: Some(Background::Color(SETTINGS_BG)),
-            border: Border {
-                radius: border::bottom_right(theme::WINDOW_RADIUS),
-                width: 0.0,
-                color: Color::TRANSPARENT,
-            },
-            ..container::Style::default()
-        })
+        .into()
+    };
+
+    container(
+        row![
+            scope_sidebar,
+            column![tabs_header, body_scroll].height(Length::Fill),
+        ]
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(SETTINGS_BG)),
+        border: Border {
+            radius: border::bottom_right(theme::WINDOW_RADIUS),
+            width: 0.0,
+            color: Color::TRANSPARENT,
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn view_build_settings_panel(state: &State) -> Element<'_, Message> {
+    let scope_bar = row![
+        tab_button("Basic", state.ide.build_settings_scope == 0, Message::IdeBuildSettingsScope(0)),
+        tab_button("Customized", state.ide.build_settings_scope == 1, Message::IdeBuildSettingsScope(1)),
+        tab_button("All", state.ide.build_settings_scope == 2, Message::IdeBuildSettingsScope(2)),
+        tab_button("Combined", state.ide.build_settings_scope == 3, Message::IdeBuildSettingsScope(3)),
+        tab_button("Levels", state.ide.build_settings_scope == 4, Message::IdeBuildSettingsScope(4)),
+        space().width(Length::Fill),
+        text_input("Filter", &state.ide.build_settings_filter)
+            .size(11.5)
+            .padding([3, 8])
+            .width(180)
+            .style(theme::input_style)
+            .on_input(Message::IdeBuildSettingsFilterChanged),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .padding(padding::left(20).right(20).top(6).bottom(10));
+
+    let deploy = state
+        .ide
+        .pbx_settings
+        .as_ref()
+        .map(|p| format!("iOS {}", p.deployment_target))
+        .unwrap_or_else(|| "iOS 17.4".into());
+
+    let bundle = state
+        .ide
+        .pbx_settings
+        .as_ref()
+        .map(|p| p.bundle_id.clone())
+        .unwrap_or_else(|| format!("com.example.{}", state.ide.project_name));
+
+    let rows_data: Vec<(&str, &str, String)> = vec![
+        ("Architectures", "Base SDK", "iOS".into()),
+        ("Build Options", "Debug Information Format", "DWARF with dSYM File".into()),
+        ("Build Options", "Enable Testability", "Yes (Debug) / No (Release)".into()),
+        ("Deployment", "iOS Deployment Target", deploy),
+        ("Deployment", "Targeted Device Families", "iPhone, iPad".into()),
+        ("Packaging", "Product Bundle Identifier", bundle),
+        ("Packaging", "Generate Info.plist File", "Yes".into()),
+        ("Apple Clang - Language", "C Language Dialect", "GNU17 [-std=gnu17]".into()),
+        ("Apple Clang - Language - C++", "C++ Language Dialect", "GNU++20 [-std=gnu++20]".into()),
+        ("Apple Clang - Language - Modules", "Enable Modules (C and Objective-C)", "Yes".into()),
+    ];
+
+    let q = state.ide.build_settings_filter.trim().to_lowercase();
+    let mut list_col = column![].spacing(6).padding([6, 20]);
+    for (cat, key, val) in rows_data {
+        if !q.is_empty() && !cat.to_lowercase().contains(&q) && !key.to_lowercase().contains(&q) {
+            continue;
+        }
+        list_col = list_col.push(
+            container(
+                row![
+                    text(cat).size(11).color(theme::TEXT_MUTED).width(175),
+                    text(key).size(11.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY).width(220),
+                    text(val).size(11.5).color(theme::TEXT_MUTED),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 8])
+            .width(Length::Fill)
+            .style(|_theme| container::Style {
+                border: Border {
+                    width: 1.0,
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.04),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    column![scope_bar, scrollable(list_col).height(Length::Fill)]
+        .height(Length::Fill)
         .into()
 }
 
@@ -1878,51 +2337,70 @@ fn view_goto_line_bar(state: &State) -> Element<'_, Message> {
 }
 
 fn view_terminal_drawer(state: &State) -> Element<'_, Message> {
-    let header = container(
-        row![
-            svg(svg::Handle::from_memory(assets::ICON_MAT_SHELL_SVG))
-                .width(13)
-                .height(13),
-            text("TERMINAL")
+    let mut header_row = row![
+        svg(svg::Handle::from_memory(assets::ICON_MAT_SHELL_SVG))
+            .width(13)
+            .height(13),
+        text("POWERSHELL")
+            .size(10.5)
+            .font(theme::semibold_font())
+            .color(Color::from_rgb(96.0 / 255.0, 175.0 / 255.0, 250.0 / 255.0)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if state.ide.terminal_running {
+        header_row = header_row.push(
+            text("• Running")
                 .size(10.5)
-                .font(theme::semibold_font())
-                .color(theme::TEXT_MUTED),
-            if state.ide.terminal_running {
-                text("• Running").size(10.5).color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0))
-            } else {
-                text("").size(10.5)
-            },
-            space().width(Length::Fill),
+                .color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
+        );
+    }
+
+    header_row = header_row.push(space().width(Length::Fill));
+
+    if state.ide.terminal_running {
+        header_row = header_row.push(
+            button(text("Stop").size(10.5).color(theme::ERROR_RED))
+                .padding([2, 8])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeStopProject),
+        );
+    }
+
+    header_row = header_row
+        .push(
             button(text("Clear").size(10.5).color(theme::TEXT_MUTED))
                 .padding([2, 8])
                 .style(theme::action_row_style)
                 .on_press(Message::IdeTerminalClear),
+        )
+        .push(
             button(text("✕").size(11).color(theme::TEXT_MUTED))
                 .padding([2, 6])
                 .style(theme::action_row_style)
                 .on_press(Message::IdeToggleTerminal),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([5, 12])
-    .style(|_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgb(30.0 / 255.0, 32.0 / 255.0, 36.0 / 255.0))),
-        border: Border {
-            width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
-            ..Border::default()
-        },
-        ..container::Style::default()
-    });
+        );
+
+    let header = container(header_row)
+        .width(Length::Fill)
+        .padding([5, 12])
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(24.0 / 255.0, 34.0 / 255.0, 52.0 / 255.0))),
+            border: Border {
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
 
     let output_scroll = scrollable(
         container(
             text(&state.ide.terminal_output)
                 .size(11.5)
                 .font(Font::MONOSPACE)
-                .color(Color::from_rgb(210.0 / 255.0, 214.0 / 255.0, 222.0 / 255.0)),
+                .color(Color::from_rgb(225.0 / 255.0, 232.0 / 255.0, 244.0 / 255.0)),
         )
         .padding([8, 12])
         .width(Length::Fill),
@@ -1931,8 +2409,8 @@ fn view_terminal_drawer(state: &State) -> Element<'_, Message> {
 
     let cmd_bar = container(
         row![
-            text("$").size(12).font(Font::MONOSPACE).color(theme::ACCENT_BLUE),
-            text_input("Enter command (e.g. cargo check, git status, python main.py)...", &state.ide.terminal_command)
+            text("PS>").size(11.5).font(Font::MONOSPACE).color(Color::from_rgb(96.0 / 255.0, 175.0 / 255.0, 250.0 / 255.0)),
+            text_input("PowerShell command (e.g. cargo check, git status, ls)...", &state.ide.terminal_command)
                 .size(12)
                 .font(Font::MONOSPACE)
                 .padding([4, 8])
@@ -1953,9 +2431,9 @@ fn view_terminal_drawer(state: &State) -> Element<'_, Message> {
         column![header, output_scroll, cmd_bar].height(Length::Fill),
     )
     .width(Length::Fill)
-    .height(190)
+    .height(195)
     .style(|_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgb(20.0 / 255.0, 21.0 / 255.0, 25.0 / 255.0))),
+        background: Some(Background::Color(Color::from_rgb(13.0 / 255.0, 20.0 / 255.0, 34.0 / 255.0))),
         border: Border {
             width: 1.0,
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
@@ -2149,5 +2627,201 @@ fn context_menu_divider<'a>() -> Element<'a, Message> {
             background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))),
             ..container::Style::default()
         })
+        .into()
+}
+
+fn view_right_inspector(state: &State) -> Element<'_, Message> {
+    let tab_bar = container(
+        row![
+            button(text("File").size(11).color(if state.ide.inspector_tab == 0 { theme::ACCENT_BLUE } else { theme::TEXT_MUTED }))
+                .padding([4, 10])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeInspectorTab(0)),
+            button(text("Symbols").size(11).color(if state.ide.inspector_tab == 1 { theme::ACCENT_BLUE } else { theme::TEXT_MUTED }))
+                .padding([4, 10])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeInspectorTab(1)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([4, 10])
+    .style(|_theme| container::Style {
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    let body: Element<'_, Message> = if state.ide.inspector_tab == 1 {
+        let mut sym_col = column![].spacing(3).padding([8, 10]);
+        if state.ide.active_symbols.is_empty() {
+            sym_col = sym_col.push(text("No symbols").size(11.5).color(theme::TEXT_MUTED));
+        } else {
+            for (sym, line) in &state.ide.active_symbols {
+                let target_line = *line;
+                let path_opt = state.ide.selected_path.clone();
+                let btn = button(
+                    row![
+                        text(sym).size(11.5).color(theme::TEXT_PRIMARY),
+                        space().width(Length::Fill),
+                        text(format!(":{line}")).size(10).color(theme::TEXT_MUTED),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(|_theme, status| sidebar_item_style(false, status));
+                let btn = if let Some(p) = path_opt {
+                    btn.on_press(Message::IdeJumpToIssue(p, target_line))
+                } else {
+                    btn
+                };
+                sym_col = sym_col.push(btn);
+            }
+        }
+        scrollable(sym_col).height(Length::Fill).into()
+    } else if state.ide.selected_path.is_none() && !state.ide.show_project_settings {
+        center(text("No Selection").size(12.5).color(theme::TEXT_MUTED))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        let name = if state.ide.show_project_settings {
+            &state.ide.project_name
+        } else {
+            &state.ide.current_file_name
+        };
+        let full_path = state
+            .ide
+            .selected_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "In-Memory".into());
+
+        scrollable(
+            column![
+                text("Identity and Type").size(11.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+                row![
+                    text("Name").size(11).color(theme::TEXT_MUTED).width(70),
+                    text(name).size(11).color(theme::TEXT_PRIMARY),
+                ],
+                row![
+                    text("Full Path").size(11).color(theme::TEXT_MUTED).width(70),
+                    text(full_path).size(10.5).color(theme::TEXT_MUTED),
+                ],
+                context_menu_divider(),
+                text("Text Settings").size(11.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+                row![
+                    text("Indent Using").size(11).color(theme::TEXT_MUTED).width(85),
+                    text("Spaces (4)").size(11).color(theme::TEXT_PRIMARY),
+                ],
+                row![
+                    text("Encoding").size(11).color(theme::TEXT_MUTED).width(85),
+                    text("UTF-8").size(11).color(theme::TEXT_PRIMARY),
+                ],
+            ]
+            .spacing(8)
+            .padding([12, 12]),
+        )
+        .height(Length::Fill)
+        .into()
+    };
+
+    container(column![tab_bar, body].height(Length::Fill))
+        .width(235)
+        .height(Length::Fill)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(28.0 / 255.0, 30.0 / 255.0, 34.0 / 255.0))),
+            border: Border {
+                radius: border::bottom_right(theme::WINDOW_RADIUS),
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn view_open_quickly_overlay(state: &State) -> Element<'_, Message> {
+    let mut results_col = column![].spacing(3);
+    for path in &state.ide.open_quickly_results {
+        let fname = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "File".into());
+        let rel = state
+            .ide
+            .project_path
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+
+        let btn = button(
+            row![
+                svg(svg::Handle::from_memory(icon_for_file(&fname, false, false, false, false)))
+                    .width(15)
+                    .height(15),
+                text(fname).size(12.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
+                space().width(Length::Fill),
+                text(rel).size(11).color(theme::TEXT_MUTED),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 10])
+        .style(|_theme, status| sidebar_item_style(false, status))
+        .on_press(Message::IdeSelectFile(path.clone()));
+
+        results_col = results_col.push(btn);
+    }
+
+    let modal_card = container(
+        column![
+            text_input("Open Quickly (type file name)...", &state.ide.open_quickly_query)
+                .size(14)
+                .padding([8, 12])
+                .style(theme::input_style)
+                .on_input(Message::IdeOpenQuicklyChanged)
+                .on_submit(Message::IdeOpenQuicklySubmit),
+            scrollable(results_col).height(260),
+        ]
+        .spacing(8)
+        .padding(12),
+    )
+    .width(500)
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(30.0 / 255.0, 34.0 / 255.0, 44.0 / 255.0, 0.94))),
+        border: Border {
+            radius: 12.0.into(),
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.65),
+            offset: Vector::new(0.0, 12.0),
+            blur_radius: 28.0,
+        },
+        ..container::Style::default()
+    });
+
+    let positioned = container(
+        column![
+            space().height(72),
+            row![space().width(Length::Fill), modal_card, space().width(Length::Fill)],
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    mouse_area(positioned)
+        .on_press(Message::IdeToggleOpenQuickly)
         .into()
 }

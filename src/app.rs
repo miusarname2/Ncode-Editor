@@ -9,7 +9,7 @@ use iced::widget::{mouse_area, text_editor};
 use iced::{clipboard, keyboard, mouse, window, Element, Event, Point, Size, Subscription, Task};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 static LAST_CURSOR_X: AtomicU32 = AtomicU32::new(0);
@@ -328,13 +328,32 @@ impl FileBuffer {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectScope {
+    Project,
+    Target,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectTab {
+    Info,
+    BuildSettings,
+    PackageDependencies,
+}
+
 pub struct IdeState {
     pub project_name: String,
     pub project_path: Option<PathBuf>,
     pub selected_item: IdeItem,
     pub selected_path: Option<PathBuf>,
     pub show_project_settings: bool,
+    pub project_scope: ProjectScope,
+    pub project_tab: ProjectTab,
     pub settings_tab: IdeTab,
+    pub build_settings_filter: String,
+    pub build_settings_scope: usize,
+    pub inspector_visible: bool,
+    pub inspector_tab: usize,
     pub current_extension: String,
     pub current_file_name: String,
     pub has_item_swift: bool,
@@ -375,11 +394,18 @@ pub struct IdeState {
     pub in_file_match_idx: usize,
     pub goto_line_open: bool,
     pub goto_line_input: String,
-    // Integrated Terminal
+    // Open Quickly & Symbols
+    pub open_quickly_open: bool,
+    pub open_quickly_query: String,
+    pub open_quickly_results: Vec<PathBuf>,
+    pub active_symbols: Vec<(String, usize)>,
+    // Integrated PowerShell Terminal & Issues
     pub terminal_visible: bool,
     pub terminal_output: String,
     pub terminal_command: String,
     pub terminal_running: bool,
+    pub running_pid: Arc<Mutex<Option<u32>>>,
+    pub build_issues: Vec<terminal::BuildIssue>,
     // Real Xcode project.pbxproj settings
     pub pbx_settings: Option<terminal::PbxSettings>,
 }
@@ -445,7 +471,13 @@ impl IdeState {
             selected_item: IdeItem::ContentViewSwift,
             selected_path,
             show_project_settings: false,
+            project_scope: ProjectScope::Target,
+            project_tab: ProjectTab::Info,
             settings_tab: IdeTab::General,
+            build_settings_filter: String::new(),
+            build_settings_scope: 3, // Combined
+            inspector_visible: false,
+            inspector_tab: 0,
             current_extension,
             current_file_name,
             has_item_swift: has_swift_data,
@@ -485,10 +517,16 @@ impl IdeState {
             in_file_match_idx: 0,
             goto_line_open: false,
             goto_line_input: String::new(),
+            open_quickly_open: false,
+            open_quickly_query: String::new(),
+            open_quickly_results: Vec::new(),
+            active_symbols: terminal::extract_symbols(&loaded_code, "swift"),
             terminal_visible: false,
-            terminal_output: String::from("Ncode Integrated Terminal Ready.\n"),
+            terminal_output: String::from("Windows PowerShell Integrated Terminal Ready.\n"),
             terminal_command: String::new(),
             terminal_running: false,
+            running_pid: Arc::new(Mutex::new(None)),
+            build_issues: Vec::new(),
             pbx_settings,
         }
     }
@@ -578,17 +616,40 @@ impl IdeState {
                 self.canvas_visible = existing.cached_is_swiftui;
             }
             self.has_unsaved_changes = existing.is_dirty;
+            let txt = existing.content.text();
+            self.active_symbols = terminal::extract_symbols(&txt, &self.current_extension);
         } else {
             let buffer = load_buffer_from_disk(&path, &self.current_file_name);
             if !self.canvas_user_hidden {
                 self.canvas_visible = !buffer.is_readonly && buffer.cached_is_swiftui;
             }
             self.has_unsaved_changes = buffer.is_dirty;
+            let txt = buffer.content.text();
+            self.active_symbols = terminal::extract_symbols(&txt, &self.current_extension);
             self.buffers.insert(path, buffer);
         }
         self.context_menu = None;
         if self.in_file_find_open {
             self.recompute_in_file_matches();
+        }
+    }
+
+    pub fn recompute_open_quickly(&mut self) {
+        self.open_quickly_results.clear();
+        let mut all_files = Vec::new();
+        collect_searchable_files(&self.file_tree, &mut all_files);
+        let q = self.open_quickly_query.trim().to_lowercase();
+        for f in all_files {
+            let name = f
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if q.is_empty() || name.contains(&q) || f.to_string_lossy().to_lowercase().contains(&q) {
+                self.open_quickly_results.push(f);
+                if self.open_quickly_results.len() >= 20 {
+                    break;
+                }
+            }
         }
     }
 
@@ -1232,6 +1293,17 @@ pub enum Message {
     IdeToggleGotoLine,
     IdeGotoLineChanged(String),
     IdeGotoLineSubmit,
+    // Open Quickly & Inspector & Project/Target Scope
+    IdeToggleOpenQuickly,
+    IdeOpenQuicklyChanged(String),
+    IdeOpenQuicklySubmit,
+    IdeToggleInspector,
+    IdeInspectorTab(usize),
+    IdeProjectScope(ProjectScope),
+    IdeProjectTab(ProjectTab),
+    IdeBuildSettingsFilterChanged(String),
+    IdeBuildSettingsScope(usize),
+    IdeJumpToIssue(PathBuf, usize),
     // Integrated Terminal
     IdeToggleTerminal,
     IdeTerminalCommandChanged(String),
@@ -1240,6 +1312,7 @@ pub enum Message {
     IdeTerminalStreamEvent(terminal::TerminalEvent),
     // Git Source Control
     IdeGitStatusLoaded(HashMap<PathBuf, char>),
+    IdeGitInit,
     IdeGitCommitMsgChanged(String),
     IdeGitStageAndCommit,
     IdeGitPush,
@@ -1675,6 +1748,20 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                                 return update(state, Message::IdeCloseTab(p));
                             }
                         }
+                        keyboard::Key::Character("o") | keyboard::Key::Character("O") if shift => {
+                            state.ide.open_quickly_open = !state.ide.open_quickly_open;
+                            if state.ide.open_quickly_open {
+                                state.ide.open_quickly_query.clear();
+                                state.ide.recompute_open_quickly();
+                            }
+                        }
+                        keyboard::Key::Character("p") | keyboard::Key::Character("P") => {
+                            state.ide.open_quickly_open = !state.ide.open_quickly_open;
+                            if state.ide.open_quickly_open {
+                                state.ide.open_quickly_query.clear();
+                                state.ide.recompute_open_quickly();
+                            }
+                        }
                         _ => {}
                     }
                 } else {
@@ -1683,6 +1770,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                             state.ide.context_menu = None;
                             state.ide.in_file_find_open = false;
                             state.ide.goto_line_open = false;
+                            state.ide.open_quickly_open = false;
                             state.ide.pending_close_tab = None;
                             state.ide.pending_close_window = false;
                         }
@@ -1818,7 +1906,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                         state.ide.open_file_path(next);
                     } else {
                         state.ide.selected_path = None;
-                        state.ide.show_project_settings = true;
+                        state.ide.show_project_settings = false;
                     }
                 }
             }
@@ -1904,6 +1992,47 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.ide.goto_line_open = false;
             }
         }
+        Message::IdeToggleOpenQuickly => {
+            state.ide.open_quickly_open = !state.ide.open_quickly_open;
+            if state.ide.open_quickly_open {
+                state.ide.open_quickly_query.clear();
+                state.ide.recompute_open_quickly();
+            }
+        }
+        Message::IdeOpenQuicklyChanged(q) => {
+            state.ide.open_quickly_query = q;
+            state.ide.recompute_open_quickly();
+        }
+        Message::IdeOpenQuicklySubmit => {
+            if let Some(first) = state.ide.open_quickly_results.first().cloned() {
+                state.ide.open_quickly_open = false;
+                state.ide.open_file_path(first);
+            }
+        }
+        Message::IdeToggleInspector => {
+            state.ide.inspector_visible = !state.ide.inspector_visible;
+        }
+        Message::IdeInspectorTab(idx) => {
+            state.ide.inspector_tab = idx;
+        }
+        Message::IdeProjectScope(scope) => {
+            state.ide.project_scope = scope;
+        }
+        Message::IdeProjectTab(tab) => {
+            state.ide.project_tab = tab;
+        }
+        Message::IdeBuildSettingsFilterChanged(f) => {
+            state.ide.build_settings_filter = f;
+        }
+        Message::IdeBuildSettingsScope(idx) => {
+            state.ide.build_settings_scope = idx;
+        }
+        Message::IdeJumpToIssue(path, line) => {
+            if path.exists() {
+                state.ide.open_file_path(path);
+                state.ide.jump_to_line(line);
+            }
+        }
         Message::IdeToggleTerminal => {
             state.ide.terminal_visible = !state.ide.terminal_visible;
         }
@@ -1922,15 +2051,22 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             state.ide.terminal_visible = true;
             state.ide.terminal_running = true;
-            state.ide.terminal_output.push_str(&format!("\n$ {cmd}\n"));
+            state.ide.build_issues.clear();
+            state.ide.terminal_output.push_str(&format!("\nPS {}> {cmd}\n", cwd.display()));
             state.ide.terminal_command.clear();
             let stream = terminal::run_shell_command(cmd, cwd);
             return Task::run(stream, Message::IdeTerminalStreamEvent);
         }
         Message::IdeTerminalClear => {
             state.ide.terminal_output.clear();
+            state.ide.build_issues.clear();
         }
         Message::IdeTerminalStreamEvent(ev) => match ev {
+            terminal::TerminalEvent::Started(pid) => {
+                if let Ok(mut guard) = state.ide.running_pid.lock() {
+                    *guard = Some(pid);
+                }
+            }
             terminal::TerminalEvent::Output(chunk) => {
                 state.ide.terminal_output.push_str(&chunk);
                 if state.ide.terminal_output.len() > 24000 {
@@ -1939,14 +2075,35 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             terminal::TerminalEvent::Exited(code) => {
+                if let Ok(mut guard) = state.ide.running_pid.lock() {
+                    *guard = None;
+                }
                 state.ide.terminal_running = false;
                 state.ide.is_running = false;
                 state.ide.build_status = if code == 0 { "Succeeded".into() } else { format!("Exited ({code})") };
                 state.ide.terminal_output.push_str(&format!("[Process exited with code {code}]\n"));
+                if let Some(ref root) = state.ide.project_path {
+                    state.ide.build_issues = terminal::parse_build_issues(&state.ide.terminal_output, root);
+                    state.ide.git_status_map = terminal::read_git_status(root);
+                }
             }
         }
         Message::IdeGitStatusLoaded(map) => {
             state.ide.git_status_map = map;
+        }
+        Message::IdeGitInit => {
+            if let Some(ref root) = state.ide.project_path {
+                match terminal::git_init(root) {
+                    Ok(branch) => {
+                        state.ide.git_branch = Some(branch);
+                        state.ide.git_status_map = terminal::read_git_status(root);
+                        state.ide.last_error = None;
+                    }
+                    Err(e) => {
+                        state.ide.last_error = Some(e);
+                    }
+                }
+            }
         }
         Message::IdeGitCommitMsgChanged(msg) => {
             state.ide.git_commit_msg = msg;
@@ -2021,6 +2178,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.ide.toggle_folder(&path);
         }
         Message::IdeSelectFile(path) => {
+            state.ide.open_quickly_open = false;
             state.ide.open_file_path(path);
         }
         Message::IdeSelectProjectRoot => {
@@ -2040,7 +2198,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     state.ide.open_file_path(next);
                 } else {
                     state.ide.selected_path = None;
-                    state.ide.show_project_settings = true;
+                    state.ide.show_project_settings = false;
                 }
             }
         }
@@ -2128,15 +2286,17 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.ide.is_running = true;
             state.ide.terminal_visible = true;
             state.ide.terminal_running = true;
+            state.ide.build_issues.clear();
             state.ide.build_status = "Running...".into();
-            state.ide.terminal_output.push_str(&format!("\n$ {cmd}\n"));
+            state.ide.terminal_output.push_str(&format!("\nPS {}> {cmd}\n", cwd.display()));
             let stream = terminal::run_shell_command(cmd, cwd);
             return Task::run(stream, Message::IdeTerminalStreamEvent);
         }
         Message::IdeStopProject => {
+            terminal::kill_process_by_pid(&state.ide.running_pid);
             state.ide.is_running = false;
             state.ide.terminal_running = false;
-            state.ide.build_status = "Ready".into();
+            state.ide.build_status = "Stopped".into();
         }
     }
 

@@ -25,7 +25,6 @@ const SIDEBAR_TRANSLUCENT_BG: Color = Color::from_rgba(22.0 / 255.0, 26.0 / 255.
 const EDITOR_BG: Color = Color::from_rgb(28.0 / 255.0, 28.0 / 255.0, 31.0 / 255.0);
 const GUTTER_BG: Color = Color::from_rgb(31.0 / 255.0, 31.0 / 255.0, 34.0 / 255.0);
 const CANVAS_BG: Color = Color::from_rgb(52.0 / 255.0, 55.0 / 255.0, 60.0 / 255.0);
-const STATUS_PILL_BG: Color = Color::from_rgba(52.0 / 255.0, 54.0 / 255.0, 60.0 / 255.0, 0.9);
 const SETTINGS_BG: Color = Color::from_rgb(28.0 / 255.0, 28.0 / 255.0, 30.0 / 255.0);
 const XCODE_BLUE_SELECT: Color = Color::from_rgb(10.0 / 255.0, 108.0 / 255.0, 232.0 / 255.0);
 
@@ -56,11 +55,11 @@ pub fn view(state: &State) -> Element<'_, Message> {
             ..container::Style::default()
         });
 
+    let mut root_stack = stack![base];
     if let Some(menu_pos) = state.ide.context_menu {
-        stack![base, view_context_menu_overlay(state, menu_pos)].into()
-    } else {
-        base.into()
+        root_stack = root_stack.push(view_context_menu_overlay(state, menu_pos));
     }
+    root_stack.into()
 }
 
 fn vertical_splitter<'a>(kind: SplitterKind) -> Element<'a, Message> {
@@ -210,81 +209,6 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         .align_y(Alignment::Center)
     };
 
-    // 3. Scheme & Destination Selector Pill
-    let scheme_pill = container(
-        row![
-            svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG))
-                .width(13)
-                .height(13),
-            text(&state.ide.project_name)
-                .size(11.5)
-                .font(theme::semibold_font())
-                .color(theme::TEXT_PRIMARY),
-            text("›").size(11).color(theme::TEXT_MUTED),
-            svg(svg::Handle::from_memory(assets::ICON_IPHONE_BLUE_SVG))
-                .width(10)
-                .height(14),
-            text("iPhone 15 Pro")
-                .size(11.5)
-                .color(theme::TEXT_PRIMARY),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .padding([3, 10])
-    .style(|_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
-        border: Border {
-            radius: 6.0.into(),
-            width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-        },
-        ..container::Style::default()
-    });
-
-    // 4. Center-right Status / Indexing Pill
-    let status_badge = container(
-        center(
-            text(if state.ide.is_running { "▶" } else { "2" })
-                .size(9.5)
-                .font(theme::semibold_font())
-                .color(Color::WHITE),
-        )
-        .width(16)
-        .height(16),
-    )
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(if state.ide.is_running {
-            Color::from_rgb(52.0 / 255.0, 199.0 / 255.0, 89.0 / 255.0)
-        } else {
-            theme::ACCENT_BLUE
-        })),
-        border: border::rounded(8),
-        ..container::Style::default()
-    });
-
-    let status_pill = container(
-        row![
-            text(format!("{} | {}", state.ide.project_name, state.ide.build_status))
-                .size(11)
-                .font(theme::semibold_font())
-                .color(theme::TEXT_PRIMARY),
-            status_badge,
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .padding([3, 10])
-    .style(|_theme| container::Style {
-        background: Some(Background::Color(STATUS_PILL_BG)),
-        border: Border {
-            radius: 6.0.into(),
-            width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.09),
-        },
-        ..container::Style::default()
-    });
-
     let add_btn = button(
         center(text("+").size(15).color(theme::TEXT_MUTED))
             .width(22)
@@ -299,10 +223,7 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         left_controls,
         divider,
         branch_block,
-        space().width(8),
-        scheme_pill,
         space().width(Length::Fill),
-        status_pill,
         add_btn,
     ]
     .spacing(10)
@@ -1162,26 +1083,6 @@ fn settings_input_row<'a>(label: &'static str, val: &str) -> Element<'a, Message
 // =========================================================================
 fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
     let current_file_name = &state.ide.current_file_name;
-
-    let language_badge = match state.ide.current_extension.as_str() {
-        "swift" => "Swift",
-        "rs" => "Rust",
-        "json" => "JSON",
-        "md" | "markdown" => "Markdown",
-        "toml" => "TOML",
-        "py" => "Python",
-        "js" => "JavaScript",
-        "ts" => "TypeScript",
-        "html" => "HTML",
-        "css" => "CSS",
-        "xml" | "plist" => "XML",
-        "yaml" | "yml" => "YAML",
-        "sh" => "Shell",
-        "c" | "h" => "C",
-        "cpp" | "hpp" => "C++",
-        _ => "Plain Text",
-    };
-
     let cursor = state.ide.editor_content.cursor();
     let current_line_idx = cursor.position.line;
     let current_col_idx = cursor.position.column;
@@ -1297,46 +1198,27 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         );
     }
 
-    breadcrumb_row = breadcrumb_row
-        .push(
-            container(
-                text(format!("{} ▾", language_badge))
-                    .size(10.5)
-                    .font(theme::semibold_font())
-                    .color(theme::ACCENT_BLUE),
-            )
-            .padding([2, 8])
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.12))),
-                border: Border {
-                    radius: 4.0.into(),
-                    width: 1.0,
-                    color: Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.25),
-                },
-                ..container::Style::default()
-            }),
-        )
-        .push(
-            button(
-                center(
-                    svg(svg::Handle::from_memory(assets::ICON_CANVAS_TOGGLE_SVG))
-                        .width(15)
-                        .height(13)
-                        .style(move |_theme, _status| svg::Style {
-                            color: Some(if state.ide.canvas_visible {
-                                theme::ACCENT_BLUE
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
+    breadcrumb_row = breadcrumb_row.push(
+        button(
+            center(
+                svg(svg::Handle::from_memory(assets::ICON_CANVAS_TOGGLE_SVG))
+                    .width(15)
+                    .height(13)
+                    .style(move |_theme, _status| svg::Style {
+                        color: Some(if state.ide.canvas_visible {
+                            theme::ACCENT_BLUE
+                        } else {
+                            theme::TEXT_MUTED
                         }),
-                )
-                .width(24)
-                .height(20),
+                    }),
             )
-            .padding(0)
-            .style(theme::action_row_style)
-            .on_press(Message::IdeToggleCanvas),
-        );
+            .width(24)
+            .height(20),
+        )
+        .padding(0)
+        .style(theme::action_row_style)
+        .on_press(Message::IdeToggleCanvas),
+    );
 
     let breadcrumb_bar = breadcrumb_row.padding(padding::left(14).right(14).top(6).bottom(6));
 

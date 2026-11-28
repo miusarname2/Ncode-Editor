@@ -10,6 +10,124 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone)]
+pub struct GitHubRepo {
+    pub name: String,
+    pub owner: String,
+    pub updated_at: String,
+    pub clone_url: String,
+}
+
+/// Fetches public repositories for a GitHub username via the GitHub REST API.
+pub async fn fetch_github_repos(username: String) -> Result<Vec<GitHubRepo>, String> {
+    let user = username.trim().to_string();
+    if user.is_empty() {
+        return Err("Enter a GitHub username.".into());
+    }
+
+    let url = format!(
+        "https://api.github.com/users/{}/repos?sort=updated&per_page=30",
+        user
+    );
+
+    let output = Command::new("curl")
+        .args(["-s", "-f", "-A", "Ncode-IDE", &url])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Failed to invoke curl: {e}"))?;
+
+    if !output.status.success() {
+        return Err(format!("Could not fetch repos for GitHub user '{user}'."));
+    }
+
+    let body = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_github_repos_json(&body))
+}
+
+fn parse_github_repos_json(json: &str) -> Vec<GitHubRepo> {
+    let mut repos = Vec::new();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut obj_start = None;
+
+    for (i, ch) in json.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if in_string {
+            if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    obj_start = Some(i);
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth -= 1;
+                if depth == 0
+                    && let Some(start) = obj_start.take()
+                {
+                    let obj = &json[start..=i];
+                    if let (Some(name), Some(clone_url)) = (
+                        extract_json_str(obj, "\"name\":"),
+                        extract_json_str(obj, "\"clone_url\":"),
+                    ) {
+                        let owner = extract_json_str(obj, "\"login\":")
+                            .unwrap_or_else(|| "GitHub".into());
+                        let updated_raw = extract_json_str(obj, "\"updated_at\":")
+                            .unwrap_or_default();
+                        let updated_at = updated_raw
+                            .split('T')
+                            .next()
+                            .unwrap_or(&updated_raw)
+                            .to_string();
+                        repos.push(GitHubRepo {
+                            name,
+                            owner,
+                            updated_at,
+                            clone_url,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    repos
+}
+
+fn extract_json_str(obj: &str, key: &str) -> Option<String> {
+    let pos = obj.find(key)?;
+    let rest = obj[pos + key.len()..].trim_start();
+    let after_quote = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut esc = false;
+    for ch in after_quote.chars() {
+        if esc {
+            out.push(ch);
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
 pub enum CloneEvent {
     Progress { percent: f32, stage: String },
     Finished(PathBuf),

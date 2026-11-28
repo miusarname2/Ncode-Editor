@@ -600,8 +600,9 @@ pub struct RecentEntry {
 #[derive(Debug, Clone)]
 pub enum CloneStatus {
     Idle,
-    Cloning { percent: f32, stage: String },
-    Completed(PathBuf),
+    Verifying { repo_name: String, phase: f32 },
+    Cloning { repo_name: String, percent: f32, stage: String },
+    Completed,
     Failed(String),
 }
 
@@ -612,6 +613,13 @@ pub struct CloneFormState {
     pub custom_folder_name: bool,
     pub status: CloneStatus,
     pub cancel_flag: Option<Arc<AtomicBool>>,
+    pub github_username: String,
+    pub github_input: String,
+    pub show_github_connect: bool,
+    pub github_repos: Vec<git::GitHubRepo>,
+    pub github_loading: bool,
+    pub github_error: Option<String>,
+    pub selected_repo_idx: Option<usize>,
 }
 
 impl CloneFormState {
@@ -623,21 +631,19 @@ impl CloneFormState {
             custom_folder_name: false,
             status: CloneStatus::Idle,
             cancel_flag: None,
-        }
-    }
-
-    pub fn target_path(&self) -> PathBuf {
-        if self.folder_name.trim().is_empty() {
-            self.parent_dir.clone()
-        } else {
-            self.parent_dir.join(self.folder_name.trim())
+            github_username: String::new(),
+            github_input: String::new(),
+            show_github_connect: false,
+            github_repos: Vec::new(),
+            github_loading: false,
+            github_error: None,
+            selected_repo_idx: None,
         }
     }
 
     pub fn is_valid(&self) -> bool {
-        !self.url.trim().is_empty()
-            && !self.folder_name.trim().is_empty()
-            && !self.parent_dir.as_os_str().is_empty()
+        let u = self.url.trim();
+        !u.is_empty() && (u.contains("://") || u.starts_with("git@")) && !self.folder_name.trim().is_empty()
     }
 }
 
@@ -691,13 +697,17 @@ pub enum Message {
     OpenCloneView,
     BackToWelcome,
     CloneUrlChanged(String),
-    CloneParentDirChanged(String),
-    CloneFolderNameChanged(String),
-    PickCloneDestination,
     CloneDestinationPicked(Option<PathBuf>),
     StartClone,
+    CloneVerifyTick,
+    CloneVerifyFolderPicked(Option<PathBuf>),
     CancelClone,
     CloneStreamEvent(git::CloneEvent),
+    CloneToggleGitHubConnect,
+    CloneGitHubUsernameChanged(String),
+    CloneFetchGitHubRepos,
+    CloneGitHubReposFetched(Result<Vec<git::GitHubRepo>, String>),
+    CloneSelectRepo(usize),
 
     // Project creation wizard flow
     WizardPlatformTab(PlatformTab),
@@ -833,36 +843,92 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.screen = Screen::Welcome;
         }
         Message::CloneUrlChanged(url) => {
+            state.clone_form.selected_repo_idx = None;
             if !state.clone_form.custom_folder_name {
                 state.clone_form.folder_name =
                     git::repo_name_from_url(&url).unwrap_or_default();
             }
             state.clone_form.url = url;
         }
-        Message::CloneParentDirChanged(path) => {
-            state.clone_form.parent_dir = PathBuf::from(path);
-        }
-        Message::CloneFolderNameChanged(name) => {
-            state.clone_form.custom_folder_name = !name.trim().is_empty();
-            state.clone_form.folder_name = name;
-        }
-        Message::PickCloneDestination => {
-            let start = Some(state.clone_form.parent_dir.clone());
-            return Task::perform(dialogs::pick_folder(start), Message::CloneDestinationPicked);
-        }
         Message::CloneDestinationPicked(Some(path)) => {
             state.clone_form.parent_dir = path;
         }
         Message::CloneDestinationPicked(None) => {}
+        Message::CloneToggleGitHubConnect => {
+            state.clone_form.show_github_connect = !state.clone_form.show_github_connect;
+        }
+        Message::CloneGitHubUsernameChanged(name) => {
+            state.clone_form.github_input = name;
+        }
+        Message::CloneFetchGitHubRepos => {
+            let user = state.clone_form.github_input.trim().to_string();
+            if user.is_empty() {
+                state.clone_form.github_error = Some("Enter a GitHub username.".into());
+                return Task::none();
+            }
+            state.clone_form.github_username = user.clone();
+            state.clone_form.github_loading = true;
+            state.clone_form.github_error = None;
+            return Task::perform(git::fetch_github_repos(user), Message::CloneGitHubReposFetched);
+        }
+        Message::CloneGitHubReposFetched(Ok(repos)) => {
+            state.clone_form.github_loading = false;
+            state.clone_form.github_error = None;
+            state.clone_form.show_github_connect = false;
+            state.clone_form.github_repos = repos;
+        }
+        Message::CloneGitHubReposFetched(Err(err)) => {
+            state.clone_form.github_loading = false;
+            state.clone_form.github_error = Some(err);
+        }
+        Message::CloneSelectRepo(idx) => {
+            if let Some(repo) = state.clone_form.github_repos.get(idx) {
+                state.clone_form.selected_repo_idx = Some(idx);
+                state.clone_form.url = repo.clone_url.clone();
+                state.clone_form.folder_name = repo.name.clone();
+                state.clone_form.custom_folder_name = false;
+            }
+        }
         Message::StartClone => {
             if !state.clone_form.is_valid() {
                 return Task::none();
             }
+            let repo_name = if !state.clone_form.folder_name.trim().is_empty() {
+                state.clone_form.folder_name.trim().to_string()
+            } else {
+                git::repo_name_from_url(&state.clone_form.url)
+                    .unwrap_or_else(|| "Repository".into())
+            };
+            state.clone_form.status = CloneStatus::Verifying {
+                repo_name,
+                phase: 0.0,
+            };
+        }
+        Message::CloneVerifyTick => {
+            if let CloneStatus::Verifying { repo_name, phase } = &mut state.clone_form.status {
+                *phase += 1.6;
+                if *phase >= 100.0 {
+                    let start = Some(state.clone_form.parent_dir.clone());
+                    let _ = repo_name;
+                    return Task::perform(dialogs::pick_folder(start), Message::CloneVerifyFolderPicked);
+                }
+            }
+        }
+        Message::CloneVerifyFolderPicked(Some(folder)) => {
+            state.clone_form.parent_dir = folder;
+            let repo_name = if !state.clone_form.folder_name.trim().is_empty() {
+                state.clone_form.folder_name.trim().to_string()
+            } else {
+                git::repo_name_from_url(&state.clone_form.url)
+                    .unwrap_or_else(|| "Repository".into())
+            };
+
             let cancel_flag = Arc::new(AtomicBool::new(false));
             state.clone_form.cancel_flag = Some(Arc::clone(&cancel_flag));
             state.clone_form.status = CloneStatus::Cloning {
-                percent: 4.0,
-                stage: "Starting git clone...".into(),
+                repo_name,
+                percent: 5.0,
+                stage: "Counting objects...".into(),
             };
 
             let stream = git::clone_repository(
@@ -873,19 +939,39 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             );
             return Task::run(stream, Message::CloneStreamEvent);
         }
+        Message::CloneVerifyFolderPicked(None) => {
+            state.clone_form.status = CloneStatus::Idle;
+        }
         Message::CancelClone => {
             if let Some(flag) = &state.clone_form.cancel_flag {
                 flag.store(true, Ordering::Relaxed);
             }
+            state.clone_form.cancel_flag = None;
+            state.clone_form.status = CloneStatus::Idle;
         }
         Message::CloneStreamEvent(event) => match event {
             git::CloneEvent::Progress { percent, stage } => {
-                state.clone_form.status = CloneStatus::Cloning { percent, stage };
+                let repo_name = match &state.clone_form.status {
+                    CloneStatus::Cloning { repo_name, .. } => repo_name.clone(),
+                    _ => state.clone_form.folder_name.clone(),
+                };
+                state.clone_form.status = CloneStatus::Cloning {
+                    repo_name,
+                    percent,
+                    stage,
+                };
             }
             git::CloneEvent::Finished(path) => {
                 state.clone_form.cancel_flag = None;
-                state.clone_form.status = CloneStatus::Completed(path.clone());
-                push_recent(state, path, RecentKind::Folder);
+                state.clone_form.status = CloneStatus::Completed;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Repository".into());
+                let has_swift_data = path.join(&name).join("Item.swift").exists();
+                push_recent(state, path.clone(), RecentKind::Folder);
+                state.ide = IdeState::new(&name, Some(path), has_swift_data);
+                state.screen = Screen::Ide;
             }
             git::CloneEvent::Failed(err) => {
                 state.clone_form.cancel_flag = None;
@@ -1188,8 +1274,14 @@ pub fn title(state: &State) -> String {
     }
 }
 
-pub fn subscription(_state: &State) -> Subscription<Message> {
-    iced::event::listen().map(Message::EventOccurred)
+pub fn subscription(state: &State) -> Subscription<Message> {
+    let events = iced::event::listen().map(Message::EventOccurred);
+    if state.screen == Screen::Clone && matches!(state.clone_form.status, CloneStatus::Verifying { .. }) {
+        let ticker = iced::window::frames().map(|_| Message::CloneVerifyTick);
+        Subscription::batch([events, ticker])
+    } else {
+        events
+    }
 }
 
 pub fn view(state: &State) -> Element<'_, Message> {

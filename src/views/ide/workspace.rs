@@ -59,6 +59,9 @@ pub fn view(state: &State) -> Element<'_, Message> {
     if let Some(menu_pos) = state.ide.context_menu {
         root_stack = root_stack.push(view_context_menu_overlay(state, menu_pos));
     }
+    if state.ide.pending_close_tab.is_some() || state.ide.pending_close_window {
+        root_stack = root_stack.push(view_unsaved_confirm_modal(state));
+    }
     root_stack.into()
 }
 
@@ -209,6 +212,19 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         .align_y(Alignment::Center)
     };
 
+    let terminal_btn = button(
+        center(
+            svg(svg::Handle::from_memory(assets::ICON_MAT_SHELL_SVG))
+                .width(14)
+                .height(14),
+        )
+        .width(24)
+        .height(22),
+    )
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeToggleTerminal);
+
     let add_btn = button(
         center(text("+").size(15).color(theme::TEXT_MUTED))
             .width(22)
@@ -224,9 +240,10 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         divider,
         branch_block,
         space().width(Length::Fill),
+        terminal_btn,
         add_btn,
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center)
     .width(Length::FillPortion(3));
 
@@ -483,6 +500,7 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
                     filter_query,
                     state.ide.selected_path.as_ref(),
                     state.ide.show_project_settings,
+                    &state.ide.git_status_map,
                 );
                 nodes_added += 1;
             }
@@ -634,7 +652,9 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
 
     let sidebar_w = state.ide.sidebar_width;
 
-    let sidebar_body: Element<'_, Message> = if state.ide.active_navigator_tab == 2 {
+    let sidebar_body: Element<'_, Message> = if state.ide.active_navigator_tab == 1 {
+        view_git_source_control_panel(state)
+    } else if state.ide.active_navigator_tab == 2 {
         view_find_replace_panel(state)
     } else {
         column![
@@ -790,6 +810,180 @@ fn view_find_replace_panel(state: &State) -> Element<'_, Message> {
     .into()
 }
 
+fn view_git_source_control_panel(state: &State) -> Element<'_, Message> {
+    let branch_label = state
+        .ide
+        .git_branch
+        .as_deref()
+        .unwrap_or("No Git Repository");
+
+    let header = container(
+        row![
+            svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
+                .width(13)
+                .height(13)
+                .style(|_theme, _status| svg::Style {
+                    color: Some(theme::ACCENT_BLUE),
+                }),
+            text(branch_label)
+                .size(12)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_PRIMARY),
+            space().width(Length::Fill),
+            button(text("↻").size(12).color(theme::TEXT_MUTED))
+                .padding([2, 6])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeRefreshTree),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 10]);
+
+    let commit_input = text_input("Commit message...", &state.ide.git_commit_msg)
+        .size(11.5)
+        .padding([5, 8])
+        .style(theme::input_style)
+        .on_input(Message::IdeGitCommitMsgChanged)
+        .on_submit(Message::IdeGitStageAndCommit);
+
+    let commit_btn = button(
+        text("Commit")
+            .size(11.5)
+            .font(theme::semibold_font())
+            .color(Color::WHITE),
+    )
+    .padding([5, 10])
+    .style(theme::primary_button_style)
+    .on_press(Message::IdeGitStageAndCommit);
+
+    let push_btn = button(
+        text("Push")
+            .size(11.5)
+            .color(theme::TEXT_PRIMARY),
+    )
+    .padding([5, 10])
+    .style(theme::secondary_button_style)
+    .on_press(Message::IdeGitPush);
+
+    let actions = column![
+        commit_input,
+        row![commit_btn, push_btn].spacing(6),
+    ]
+    .spacing(6)
+    .padding(padding::left(10).right(10).bottom(8));
+
+    let mut changes_col = column![].spacing(2).padding(padding::left(6).right(6));
+    if state.ide.git_status_map.is_empty() {
+        changes_col = changes_col.push(
+            container(text("Working tree clean").size(11.5).color(theme::TEXT_MUTED))
+                .padding([10, 10]),
+        );
+    } else {
+        let mut sorted: Vec<(&PathBuf, &char)> = state.ide.git_status_map.iter().collect();
+        sorted.sort_by(|a, b| a.0.cmp(b.0));
+        for (path, ch) in sorted {
+            let fname = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            let badge_color = match ch {
+                'M' => Color::from_rgb(245.0 / 255.0, 180.0 / 255.0, 60.0 / 255.0),
+                'U' | 'A' => Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 110.0 / 255.0),
+                _ => theme::ERROR_RED,
+            };
+            let btn = button(
+                row![
+                    svg(svg::Handle::from_memory(icon_for_file(&fname, false, false, false, false)))
+                        .width(14)
+                        .height(14),
+                    text(fname).size(11.5).color(theme::TEXT_PRIMARY),
+                    space().width(Length::Fill),
+                    text(ch.to_string())
+                        .size(11)
+                        .font(theme::semibold_font())
+                        .color(badge_color),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([4, 8])
+            .style(|_theme, status| sidebar_item_style(false, status))
+            .on_press(Message::IdeSelectFile(path.clone()));
+            changes_col = changes_col.push(btn);
+        }
+    }
+
+    column![
+        header,
+        actions,
+        scrollable(changes_col).height(Length::Fill),
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+pub fn icon_for_file(
+    name: &str,
+    is_dir: bool,
+    is_xcodeproj: bool,
+    is_xcassets: bool,
+    is_selected: bool,
+) -> &'static [u8] {
+    if is_xcodeproj {
+        return assets::TEMPLATE_APP_SVG;
+    }
+    if is_xcassets {
+        return assets::ICON_XCASSETS_SVG;
+    }
+    if is_dir {
+        return assets::ICON_FOLDER_BLUE_SVG;
+    }
+    let lower = name.to_lowercase();
+    if lower.ends_with(".swift") {
+        if is_selected {
+            assets::ICON_SWIFT_BIRD_WHITE_SVG
+        } else {
+            assets::ICON_SWIFT_BIRD_SVG
+        }
+    } else if lower.ends_with(".rs") {
+        assets::ICON_MAT_RUST_SVG
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs") {
+        assets::ICON_MAT_JS_SVG
+    } else if lower.ends_with(".ts") || lower.ends_with(".tsx") {
+        assets::ICON_MAT_TS_SVG
+    } else if lower.ends_with(".py") {
+        assets::ICON_MAT_PYTHON_SVG
+    } else if lower.ends_with(".json") {
+        assets::ICON_MAT_JSON_SVG
+    } else if lower.ends_with(".yml") || lower.ends_with(".yaml") {
+        assets::ICON_MAT_YAML_SVG
+    } else if lower.ends_with(".toml") {
+        assets::ICON_MAT_TOML_SVG
+    } else if lower.ends_with(".html") || lower.ends_with(".htm") {
+        assets::ICON_MAT_HTML_SVG
+    } else if lower.ends_with(".css") || lower.ends_with(".scss") {
+        assets::ICON_MAT_CSS_SVG
+    } else if lower == ".gitignore" || lower == ".gitattributes" || lower == ".gitmodules" {
+        assets::ICON_MAT_GIT_SVG
+    } else if lower.ends_with(".sh") || lower.ends_with(".bash") || lower.ends_with(".zsh") {
+        assets::ICON_MAT_SHELL_SVG
+    } else if lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".svg")
+        || lower.ends_with(".webp")
+    {
+        assets::ICON_MAT_IMAGE_SVG
+    } else if lower.ends_with(".md") || lower == "readme" || lower == "license" {
+        assets::ICON_MARKDOWN_SVG
+    } else {
+        assets::ICON_GENERIC_DOC_SVG
+    }
+}
+
 fn push_file_node<'a>(
     mut col: iced::widget::Column<'a, Message>,
     node: &'a FileNode,
@@ -797,28 +991,19 @@ fn push_file_node<'a>(
     filter_query: &str,
     selected_path: Option<&PathBuf>,
     showing_settings: bool,
+    git_status_map: &std::collections::HashMap<PathBuf, char>,
 ) -> iced::widget::Column<'a, Message> {
     let is_selected = !showing_settings && selected_path == Some(&node.path);
     let indent = (depth as f32) * 13.0;
     let expanded = node.is_expanded || !filter_query.is_empty();
 
-    let icon_bytes = if node.is_xcodeproj {
-        assets::TEMPLATE_APP_SVG
-    } else if node.is_xcassets {
-        assets::ICON_XCASSETS_SVG
-    } else if node.is_dir {
-        assets::ICON_FOLDER_BLUE_SVG
-    } else if node.name.ends_with(".swift") {
-        if is_selected {
-            assets::ICON_SWIFT_BIRD_WHITE_SVG
-        } else {
-            assets::ICON_SWIFT_BIRD_SVG
-        }
-    } else if node.name.ends_with(".md") || node.name.eq_ignore_ascii_case("README") || node.name.eq_ignore_ascii_case("LICENSE") {
-        assets::ICON_MARKDOWN_SVG
-    } else {
-        assets::ICON_GENERIC_DOC_SVG
-    };
+    let icon_bytes = icon_for_file(
+        &node.name,
+        node.is_dir,
+        node.is_xcodeproj,
+        node.is_xcassets,
+        is_selected,
+    );
 
     let mut row_content = row![space().width(indent)].spacing(5).align_y(Alignment::Center).width(Length::Fill);
 
@@ -845,6 +1030,26 @@ fn push_file_node<'a>(
                 }),
         );
 
+    if let Some(git_ch) = git_status_map.get(&node.path) {
+        let badge_color = if is_selected {
+            Color::WHITE
+        } else {
+            match git_ch {
+                'M' => Color::from_rgb(245.0 / 255.0, 180.0 / 255.0, 60.0 / 255.0),
+                'U' | 'A' => Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 110.0 / 255.0),
+                _ => theme::ERROR_RED,
+            }
+        };
+        row_content = row_content
+            .push(space().width(Length::Fill))
+            .push(
+                text(git_ch.to_string())
+                    .size(10.5)
+                    .font(theme::semibold_font())
+                    .color(badge_color),
+            );
+    }
+
     let msg = if node.is_xcodeproj {
         Message::IdeSelectProjectRoot
     } else if node.is_dir && !node.is_xcassets {
@@ -864,7 +1069,15 @@ fn push_file_node<'a>(
     if node.is_dir && !node.is_xcassets && expanded {
         for child in &node.children {
             if child.matches_filter(filter_query) {
-                col = push_file_node(col, child, depth + 1, filter_query, selected_path, showing_settings);
+                col = push_file_node(
+                    col,
+                    child,
+                    depth + 1,
+                    filter_query,
+                    selected_path,
+                    showing_settings,
+                    git_status_map,
+                );
             }
         }
     }
@@ -942,36 +1155,74 @@ fn view_project_settings(state: &State) -> Element<'_, Message> {
         .font(theme::semibold_font())
         .color(theme::TEXT_PRIMARY);
 
+    let deploy_val = state
+        .ide
+        .pbx_settings
+        .as_ref()
+        .map(|p| p.deployment_target.as_str())
+        .unwrap_or("17.4");
+
     let deployments_row = row![
         text("iOS").size(12).color(theme::TEXT_MUTED).width(80),
-        text_input("", "17.4")
+        text_input("", deploy_val)
             .size(12)
             .padding([3, 8])
             .width(100)
-            .style(theme::input_style),
+            .style(theme::input_style)
+            .on_input(Message::IdePbxDeploymentTargetChanged),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
 
     let section_deployments = column![deployments_title, deployments_row].spacing(8);
 
-    // Section 3: Identity
-    let identity_title = text("⌵ Identity")
-        .size(12.5)
-        .font(theme::semibold_font())
-        .color(theme::TEXT_PRIMARY);
+    // Section 3: Identity (wired to real project.pbxproj if present)
+    let identity_title = row![
+        text("⌵ Identity")
+            .size(12.5)
+            .font(theme::semibold_font())
+            .color(theme::TEXT_PRIMARY),
+        space().width(Length::Fill),
+    ]
+    .align_y(Alignment::Center);
 
-    let bundle_id = format!("com.example.{}", state.ide.project_name);
+    let default_bundle = format!("com.example.{}", state.ide.project_name);
+    let (bundle_id, version_val, build_val) = if let Some(ref pbx) = state.ide.pbx_settings {
+        (
+            pbx.bundle_id.as_str(),
+            pbx.marketing_version.as_str(),
+            pbx.build_number.as_str(),
+        )
+    } else {
+        (default_bundle.as_str(), "1.0", "1")
+    };
+
     let identity_form = column![
-        settings_input_row("App Category", "None"),
-        settings_input_row("Display Name", &state.ide.project_name),
-        settings_input_row("Bundle Identifier", &bundle_id),
-        settings_input_row("Version", "1.0"),
-        settings_input_row("Build", "1"),
+        settings_input_row("App Category", "None", None),
+        settings_input_row("Display Name", &state.ide.project_name, None),
+        settings_input_row("Bundle Identifier", bundle_id, Some(Message::IdePbxBundleIdChanged)),
+        settings_input_row("Version", version_val, Some(Message::IdePbxVersionChanged)),
+        settings_input_row("Build", build_val, Some(Message::IdePbxBuildChanged)),
     ]
     .spacing(8);
 
-    let section_identity = column![identity_title, identity_form].spacing(8);
+    let mut section_identity = column![identity_title, identity_form].spacing(8);
+    if state.ide.pbx_settings.is_some() {
+        section_identity = section_identity.push(
+            row![
+                space().width(154),
+                button(
+                    text("Save to project.pbxproj")
+                        .size(11.5)
+                        .font(theme::semibold_font())
+                        .color(Color::WHITE),
+                )
+                .padding([5, 12])
+                .style(theme::primary_button_style)
+                .on_press(Message::IdePbxSave),
+            ],
+        );
+    }
 
     // Section 4: Deployment Info
     let deploy_info_title = text("⌵ Deployment Info")
@@ -1060,18 +1311,28 @@ fn destination_row<'a>(icon: &'static [u8], name: &'static str, sdk: &'static st
     .into()
 }
 
-fn settings_input_row<'a>(label: &'static str, val: &str) -> Element<'a, Message> {
+fn settings_input_row<'a>(
+    label: &'static str,
+    val: &str,
+    on_input: Option<fn(String) -> Message>,
+) -> Element<'a, Message> {
+    let input = text_input("", val)
+        .size(12)
+        .padding([3, 8])
+        .width(280)
+        .style(theme::input_style);
+    let input = if let Some(cb) = on_input {
+        input.on_input(cb)
+    } else {
+        input
+    };
     row![
         text(label)
             .size(12)
             .color(theme::TEXT_MUTED)
             .width(140)
             .align_x(iced::alignment::Horizontal::Right),
-        text_input("", val)
-            .size(12)
-            .padding([3, 8])
-            .width(280)
-            .style(theme::input_style),
+        input,
     ]
     .spacing(14)
     .align_y(Alignment::Center)
@@ -1083,12 +1344,13 @@ fn settings_input_row<'a>(label: &'static str, val: &str) -> Element<'a, Message
 // =========================================================================
 fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
     let current_file_name = &state.ide.current_file_name;
-    let cursor = state.ide.editor_content.cursor();
+    let active_content = state.ide.active_content();
+    let cursor = active_content.cursor();
     let current_line_idx = cursor.position.line;
     let current_col_idx = cursor.position.column;
-    let total_lines = state.ide.editor_content.line_count().max(1);
+    let total_lines = active_content.line_count().max(1);
 
-    // Open File Tabs Bar (Xcode 15/16 style)
+    // Open File Tabs Bar (Xcode 15/16 style with Material Icons & dirty dot)
     let mut tabs_row = row![].spacing(2).align_y(Alignment::Center);
     for tab_path in &state.ide.open_tabs {
         let fname = tab_path
@@ -1096,36 +1358,35 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "File".into());
         let is_active = state.ide.selected_path.as_ref() == Some(tab_path);
-        let icon = if fname.ends_with(".swift") {
-            assets::ICON_SWIFT_BIRD_SVG
-        } else if fname.ends_with(".md") {
-            assets::ICON_MARKDOWN_SVG
-        } else {
-            assets::ICON_GENERIC_DOC_SVG
-        };
+        let is_dirty = state.ide.is_tab_dirty(tab_path);
+        let icon = icon_for_file(&fname, false, false, false, false);
 
         let select_msg = Message::IdeSelectFile(tab_path.clone());
         let close_msg = Message::IdeCloseTab(tab_path.clone());
 
+        let mut tab_label_row = row![
+            svg(svg::Handle::from_memory(icon)).width(13).height(13),
+            text(fname)
+                .size(11.5)
+                .font(if is_active { theme::semibold_font() } else { theme::system_ui_font() })
+                .color(if is_active { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED }),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if is_dirty {
+            tab_label_row = tab_label_row.push(text("●").size(8).color(theme::ACCENT_BLUE));
+        }
+
         let tab_pill = container(
             row![
-                button(
-                    row![
-                        svg(svg::Handle::from_memory(icon)).width(13).height(13),
-                        text(fname)
-                            .size(11.5)
-                            .font(if is_active { theme::semibold_font() } else { theme::system_ui_font() })
-                            .color(if is_active { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED }),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([4, 8])
-                .style(|_theme, _status| button::Style {
-                    background: None,
-                    ..button::Style::default()
-                })
-                .on_press(select_msg),
+                button(tab_label_row)
+                    .padding([4, 8])
+                    .style(|_theme, _status| button::Style {
+                        background: None,
+                        ..button::Style::default()
+                    })
+                    .on_press(select_msg),
                 button(text("×").size(12).color(theme::TEXT_MUTED))
                     .padding([2, 5])
                     .style(theme::action_row_style)
@@ -1222,41 +1483,35 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
 
     let breadcrumb_bar = breadcrumb_row.padding(padding::left(14).right(14).top(6).bottom(6));
 
-    // Professional Code Editor Gutter (Xcode-like Line Numbers)
-    let mut gutter_column = column![].spacing(0);
-    for idx in 0..total_lines {
-        let is_current = idx == current_line_idx;
-        let line_num = text(format!("{:>3}", idx + 1))
-            .size(12)
+    // Single-widget fast Gutter synchronized with text_editor inside shared scrollable
+    let gutter_text: String = (1..=total_lines)
+        .map(|n| format!("{n:>4}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let gutter_container = container(
+        text(gutter_text)
+            .size(13)
             .font(Font::MONOSPACE)
-            .color(if is_current {
-                theme::TEXT_PRIMARY
-            } else {
-                Color::from_rgb(95.0 / 255.0, 95.0 / 255.0, 105.0 / 255.0)
-            });
+            .color(Color::from_rgb(95.0 / 255.0, 95.0 / 255.0, 105.0 / 255.0)),
+    )
+    .padding(padding::top(12).bottom(12).left(8).right(10))
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(GUTTER_BG)),
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.05),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
 
-        gutter_column = gutter_column.push(line_num);
-    }
-
-    let gutter_container = container(gutter_column)
-        .height(Length::Fill)
-        .padding(padding::top(12).bottom(12).left(10).right(8))
-        .style(|_theme| container::Style {
-            background: Some(Background::Color(GUTTER_BG)),
-            border: Border {
-                width: 1.0,
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.05),
-                ..Border::default()
-            },
-            ..container::Style::default()
-        });
-
-    // Native text_editor with dedicated Xcode Dark Swift Highlighter
-    let editor_widget = text_editor(&state.ide.editor_content)
+    // Native text_editor with dedicated Xcode Dark Swift Highlighter (Shrink height so shared scrollable syncs gutter 1:1)
+    let editor_widget = text_editor(active_content)
         .font(Font::MONOSPACE)
         .size(13)
         .padding(12)
-        .height(Length::Fill)
+        .height(Length::Shrink)
         .highlight_with::<highlighter::NcodeHighlighter>(
             highlighter::Settings {
                 extension: state.ide.current_extension.clone(),
@@ -1266,10 +1521,22 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         .style(theme::ide_editor_style)
         .on_action(Message::IdeEditorAction);
 
-    let editor_area = mouse_area(
+    let synced_scroll = scrollable(
         row![gutter_container, editor_widget]
             .width(Length::Fill)
-            .height(Length::Fill),
+            .align_y(Alignment::Start),
+    )
+    .height(Length::Fill)
+    .width(Length::Fill);
+
+    let editor_area = mouse_area(
+        container(synced_scroll)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(EDITOR_BG)),
+                ..container::Style::default()
+            }),
     )
     .on_right_press(Message::IdeOpenContextMenu);
 
@@ -1277,7 +1544,57 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
     if let Some(tbar) = tabs_bar {
         editor_col_inner = editor_col_inner.push(tbar);
     }
-    editor_col_inner = editor_col_inner.push(breadcrumb_bar).push(editor_area);
+    editor_col_inner = editor_col_inner.push(breadcrumb_bar);
+
+    if let Some(ref err) = state.ide.last_error {
+        editor_col_inner = editor_col_inner.push(
+            container(
+                row![
+                    text(err).size(11.5).color(theme::ERROR_RED),
+                    space().width(Length::Fill),
+                    button(text("✕").size(11).color(theme::TEXT_MUTED))
+                        .padding([1, 5])
+                        .style(theme::action_row_style)
+                        .on_press(Message::IdeDismissError),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 12])
+            .width(Length::Fill)
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(235.0 / 255.0, 87.0 / 255.0, 87.0 / 255.0, 0.14))),
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    if let Some(reason) = state.ide.active_readonly_reason() {
+        editor_col_inner = editor_col_inner.push(
+            container(
+                text(format!("Read-Only: {reason}"))
+                    .size(11)
+                    .color(Color::from_rgb(245.0 / 255.0, 180.0 / 255.0, 60.0 / 255.0)),
+            )
+            .padding([4, 12])
+            .width(Length::Fill)
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(245.0 / 255.0, 180.0 / 255.0, 60.0 / 255.0, 0.10))),
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    if state.ide.in_file_find_open {
+        editor_col_inner = editor_col_inner.push(view_in_file_find_bar(state));
+    } else if state.ide.goto_line_open {
+        editor_col_inner = editor_col_inner.push(view_goto_line_bar(state));
+    }
+
+    editor_col_inner = editor_col_inner.push(editor_area);
+
+    if state.ide.terminal_visible {
+        editor_col_inner = editor_col_inner.push(view_terminal_drawer(state));
+    }
 
     if state.ide.canvas_visible {
         let editor_portion = ((state.ide.editor_ratio * 100.0).round() as u16).clamp(25, 82);
@@ -1447,31 +1764,303 @@ fn view_canvas_simulator(
     .into()
 }
 
+fn view_in_file_find_bar(state: &State) -> Element<'_, Message> {
+    let match_label = if state.ide.in_file_find_query.is_empty() {
+        "0 results".to_string()
+    } else if state.ide.in_file_matches.is_empty() {
+        "No results".to_string()
+    } else {
+        format!(
+            "{} of {}",
+            state.ide.in_file_match_idx + 1,
+            state.ide.in_file_matches.len()
+        )
+    };
+
+    let find_input = text_input("Find in file...", &state.ide.in_file_find_query)
+        .size(11.5)
+        .padding([4, 8])
+        .width(180)
+        .style(theme::input_style)
+        .on_input(Message::IdeInFileFindChanged)
+        .on_submit(Message::IdeInFileFindNext);
+
+    let replace_input = text_input("Replace...", &state.ide.in_file_replace_query)
+        .size(11.5)
+        .padding([4, 8])
+        .width(140)
+        .style(theme::input_style)
+        .on_input(Message::IdeInFileReplaceChanged);
+
+    container(
+        row![
+            find_input,
+            text(match_label).size(11).color(theme::TEXT_MUTED),
+            button(text("↑").size(11).color(theme::TEXT_PRIMARY))
+                .padding([3, 7])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeInFileFindPrev),
+            button(text("↓").size(11).color(theme::TEXT_PRIMARY))
+                .padding([3, 7])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeInFileFindNext),
+            replace_input,
+            button(text("Replace").size(11).color(theme::TEXT_PRIMARY))
+                .padding([3, 8])
+                .style(theme::secondary_button_style)
+                .on_press(Message::IdeInFileReplaceOne),
+            button(text("All").size(11).color(Color::WHITE))
+                .padding([3, 8])
+                .style(theme::primary_button_style)
+                .on_press(Message::IdeInFileReplaceAll),
+            space().width(Length::Fill),
+            button(text("✕").size(11).color(theme::TEXT_MUTED))
+                .padding([3, 6])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeToggleInFileFind),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([6, 12])
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(34.0 / 255.0, 36.0 / 255.0, 42.0 / 255.0))),
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn view_goto_line_bar(state: &State) -> Element<'_, Message> {
+    container(
+        row![
+            text("Go to Line:").size(11.5).color(theme::TEXT_MUTED),
+            text_input("Line number...", &state.ide.goto_line_input)
+                .size(11.5)
+                .padding([4, 8])
+                .width(120)
+                .style(theme::input_style)
+                .on_input(Message::IdeGotoLineChanged)
+                .on_submit(Message::IdeGotoLineSubmit),
+            button(text("Go").size(11).color(Color::WHITE))
+                .padding([4, 10])
+                .style(theme::primary_button_style)
+                .on_press(Message::IdeGotoLineSubmit),
+            space().width(Length::Fill),
+            button(text("✕").size(11).color(theme::TEXT_MUTED))
+                .padding([3, 6])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeToggleGotoLine),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([6, 12])
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(34.0 / 255.0, 36.0 / 255.0, 42.0 / 255.0))),
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn view_terminal_drawer(state: &State) -> Element<'_, Message> {
+    let header = container(
+        row![
+            svg(svg::Handle::from_memory(assets::ICON_MAT_SHELL_SVG))
+                .width(13)
+                .height(13),
+            text("TERMINAL")
+                .size(10.5)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_MUTED),
+            if state.ide.terminal_running {
+                text("• Running").size(10.5).color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0))
+            } else {
+                text("").size(10.5)
+            },
+            space().width(Length::Fill),
+            button(text("Clear").size(10.5).color(theme::TEXT_MUTED))
+                .padding([2, 8])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeTerminalClear),
+            button(text("✕").size(11).color(theme::TEXT_MUTED))
+                .padding([2, 6])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeToggleTerminal),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([5, 12])
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(30.0 / 255.0, 32.0 / 255.0, 36.0 / 255.0))),
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    let output_scroll = scrollable(
+        container(
+            text(&state.ide.terminal_output)
+                .size(11.5)
+                .font(Font::MONOSPACE)
+                .color(Color::from_rgb(210.0 / 255.0, 214.0 / 255.0, 222.0 / 255.0)),
+        )
+        .padding([8, 12])
+        .width(Length::Fill),
+    )
+    .height(Length::Fill);
+
+    let cmd_bar = container(
+        row![
+            text("$").size(12).font(Font::MONOSPACE).color(theme::ACCENT_BLUE),
+            text_input("Enter command (e.g. cargo check, git status, python main.py)...", &state.ide.terminal_command)
+                .size(12)
+                .font(Font::MONOSPACE)
+                .padding([4, 8])
+                .style(theme::input_style)
+                .on_input(Message::IdeTerminalCommandChanged)
+                .on_submit(Message::IdeTerminalRunCommand),
+            button(text("Run").size(11).font(theme::semibold_font()).color(Color::WHITE))
+                .padding([4, 12])
+                .style(theme::primary_button_style)
+                .on_press(Message::IdeTerminalRunCommand),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 12]);
+
+    container(
+        column![header, output_scroll, cmd_bar].height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(190)
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(20.0 / 255.0, 21.0 / 255.0, 25.0 / 255.0))),
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn view_unsaved_confirm_modal(state: &State) -> Element<'_, Message> {
+    let (title, confirm_msg, cancel_msg) = if state.ide.pending_close_window {
+        (
+            "You have unsaved changes. Quit anyway?",
+            Message::IdeConfirmCloseWindow,
+            Message::IdeCancelCloseWindow,
+        )
+    } else {
+        (
+            "This file has unsaved changes. Discard changes?",
+            Message::IdeConfirmDiscardTab,
+            Message::IdeCancelDiscardTab,
+        )
+    };
+
+    let card = container(
+        column![
+            text("Unsaved Changes")
+                .size(14.5)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_PRIMARY),
+            text(title).size(12.5).color(theme::TEXT_MUTED),
+            row![
+                space().width(Length::Fill),
+                button(text("Cancel").size(12).color(theme::TEXT_PRIMARY))
+                    .padding([6, 14])
+                    .style(theme::secondary_button_style)
+                    .on_press(cancel_msg),
+                button(text("Discard").size(12).font(theme::semibold_font()).color(Color::WHITE))
+                    .padding([6, 14])
+                    .style(theme::primary_button_style)
+                    .on_press(confirm_msg),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12)
+        .padding([18, 20]),
+    )
+    .width(380)
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(34.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0, 0.96))),
+        border: Border {
+            radius: 12.0.into(),
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.6),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 24.0,
+        },
+        ..container::Style::default()
+    });
+
+    container(center(card).width(Length::Fill).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 fn view_context_menu_overlay(state: &State, pos: iced::Point) -> Element<'_, Message> {
-    let menu_w = 215.0;
-    let menu_h = 225.0;
+    let menu_w = 230.0;
+    let menu_h = 285.0;
     let max_x = (state.ide.window_size.width - menu_w - 12.0).max(10.0);
     let max_y = (state.ide.window_size.height - menu_h - 12.0).max(40.0);
     let left = pos.x.clamp(10.0, max_x);
     let top = pos.y.clamp(38.0, max_y);
 
-    let has_selection = state.ide.editor_content.selection().is_some();
+    let has_selection = state.ide.active_content().selection().is_some();
 
-    let menu_card = container(
-        column![
-            context_menu_item("Cut", "Ctrl+X", has_selection, ContextAction::Cut),
-            context_menu_item("Copy", "Ctrl+C", has_selection, ContextAction::Copy),
-            context_menu_item("Paste", "Ctrl+V", true, ContextAction::Paste),
-            context_menu_item("Select All", "Ctrl+A", true, ContextAction::SelectAll),
-            context_menu_divider(),
-            context_menu_item("Duplicate Line", "Ctrl+D", true, ContextAction::DuplicateLine),
-            context_menu_item("Toggle Comment", "Ctrl+/", true, ContextAction::ToggleComment),
-            context_menu_divider(),
-            context_menu_item("Save File", "Ctrl+S", true, ContextAction::SaveFile),
-        ]
-        .spacing(2)
-        .padding(5),
-    )
+    let mut menu_col = column![
+        context_menu_item("Cut", "Ctrl+X", has_selection, ContextAction::Cut),
+        context_menu_item("Copy", "Ctrl+C", has_selection, ContextAction::Copy),
+        context_menu_item("Paste", "Ctrl+V", true, ContextAction::Paste),
+        context_menu_item("Select All", "Ctrl+A", true, ContextAction::SelectAll),
+        context_menu_divider(),
+        context_menu_item("Duplicate Line/Sel", "Ctrl+D", true, ContextAction::DuplicateLine),
+        context_menu_item("Toggle Comment", "Ctrl+/", true, ContextAction::ToggleComment),
+    ]
+    .spacing(2)
+    .padding(5);
+
+    if state.ide.current_extension == "swift" {
+        menu_col = menu_col
+            .push(context_menu_divider())
+            .push(context_menu_item("Insert SwiftUI View", "", true, ContextAction::InsertSwiftUIView))
+            .push(context_menu_item("Insert #Preview", "", true, ContextAction::InsertSwiftUIPreview));
+    }
+
+    menu_col = menu_col
+        .push(context_menu_divider())
+        .push(context_menu_item("Save File", "Ctrl+S", true, ContextAction::SaveFile));
+
+    let menu_card = container(menu_col)
     .width(menu_w)
     .style(|_theme| container::Style {
         // Acrylic frosted-glass dark translucency with crisp specular border

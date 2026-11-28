@@ -1,4 +1,5 @@
 //! Native syntax highlighter with dedicated Xcode Dark Swift tokenization
+//! (supporting multiline `"""` strings, `\(interpolation)`, `$0` closures, `@attributes`, `#macros`)
 //! and `iced_highlighter` fallback for other languages.
 
 use iced::advanced::text::highlighter::Format;
@@ -18,7 +19,7 @@ pub enum Highlight {
     Syntect(highlighter::Highlight),
 }
 
-pub fn to_format(highlight: &Highlight, theme: &iced::Theme) -> Format<Font> {
+pub fn to_format(highlight: &Highlight, _theme: &iced::Theme) -> Format<Font> {
     match highlight {
         Highlight::Swift(color) => Format {
             color: Some(*color),
@@ -29,23 +30,18 @@ pub fn to_format(highlight: &Highlight, theme: &iced::Theme) -> Format<Font> {
             font: h.font(),
         },
     }
-    .tap_unused(theme)
 }
 
-trait TapUnused {
-    fn tap_unused(self, _theme: &iced::Theme) -> Self;
-}
-
-impl TapUnused for Format<Font> {
-    fn tap_unused(self, _theme: &iced::Theme) -> Self {
-        self
-    }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SwiftLineState {
+    in_block_comment: bool,
+    in_multiline_string: bool,
 }
 
 pub struct NcodeHighlighter {
     is_swift: bool,
     syntect: SyntectHighlighter,
-    block_comment_lines: Vec<bool>,
+    line_states: Vec<SwiftLineState>,
     current_line: usize,
 }
 
@@ -63,7 +59,7 @@ impl TextHighlighter for NcodeHighlighter {
         Self {
             is_swift,
             syntect: SyntectHighlighter::new(&syntect_settings),
-            block_comment_lines: Vec::new(),
+            line_states: Vec::new(),
             current_line: 0,
         }
     }
@@ -74,13 +70,13 @@ impl TextHighlighter for NcodeHighlighter {
             theme: SyntectTheme::SolarizedDark,
             token: new_settings.extension.clone(),
         });
-        self.block_comment_lines.clear();
+        self.line_states.clear();
         self.current_line = 0;
     }
 
     fn change_line(&mut self, line: usize) {
         self.current_line = line;
-        self.block_comment_lines.truncate(line);
+        self.line_states.truncate(line);
         if !self.is_swift {
             self.syntect.change_line(line);
         }
@@ -97,9 +93,9 @@ impl TextHighlighter for NcodeHighlighter {
             return spans.into_iter();
         }
 
-        let in_block = self.block_comment_lines.last().copied().unwrap_or(false);
-        let (spans, ends_in_block) = tokenize_swift_line(line, in_block);
-        self.block_comment_lines.push(ends_in_block);
+        let prev_state = self.line_states.last().copied().unwrap_or_default();
+        let (spans, next_state) = tokenize_swift_line(line, prev_state);
+        self.line_states.push(next_state);
         self.current_line += 1;
         spans.into_iter()
     }
@@ -118,8 +114,9 @@ const XCODE_KEYWORD: Color = Color::from_rgb(252.0 / 255.0, 95.0 / 255.0, 163.0 
 const XCODE_STRING: Color = Color::from_rgb(252.0 / 255.0, 106.0 / 255.0, 93.0 / 255.0);  // #FC6A5D
 const XCODE_COMMENT: Color = Color::from_rgb(108.0 / 255.0, 121.0 / 255.0, 134.0 / 255.0); // #6C7986
 const XCODE_NUMBER: Color = Color::from_rgb(208.0 / 255.0, 191.0 / 255.0, 105.0 / 255.0); // #D0BF69
-const XCODE_TYPE: Color = Color::from_rgb(93.0 / 255.0, 216.0 / 255.0, 1.0);    // #5DD8FF
+const XCODE_TYPE: Color = Color::from_rgb(93.0 / 255.0, 216.0 / 255.0, 1.0);              // #5DD8FF
 const XCODE_MEMBER: Color = Color::from_rgb(178.0 / 255.0, 129.0 / 255.0, 235.0 / 255.0); // #B281EB
+const XCODE_DOLLAR: Color = Color::from_rgb(103.0 / 255.0, 183.0 / 255.0, 164.0 / 255.0); // #67B7A4
 const XCODE_PLAIN: Color = Color::from_rgb(235.0 / 255.0, 235.0 / 255.0, 240.0 / 255.0);  // #EBEBF0
 
 fn is_swift_keyword(word: &str) -> bool {
@@ -143,31 +140,60 @@ fn is_swift_builtin_type(word: &str) -> bool {
         word,
         "SwiftUI" | "Foundation" | "SwiftData" | "Combine" | "UIKit" | "AppKit"
             | "View" | "App" | "Scene" | "WindowGroup" | "VStack" | "HStack" | "ZStack"
-            | "Text" | "Image" | "Button" | "List" | "NavigationStack" | "NavigationView"
-            | "ScrollView" | "Spacer" | "Color" | "Font" | "String" | "Int" | "Double"
-            | "Float" | "Bool" | "Date" | "URL" | "Data" | "UUID" | "Array" | "Dictionary"
-            | "Set" | "Optional" | "Result" | "Error" | "Never" | "Void" | "Any" | "AnyObject"
+            | "Text" | "Image" | "Button" | "List" | "ForEach" | "NavigationStack"
+            | "NavigationView" | "ScrollView" | "Spacer" | "Color" | "Font" | "String"
+            | "Int" | "Double" | "Float" | "Bool" | "Date" | "URL" | "Data" | "UUID"
+            | "Array" | "Dictionary" | "Set" | "Optional" | "Result" | "Error" | "Never"
+            | "Void" | "Any" | "AnyObject" | "Binding" | "State" | "Environment"
     )
 }
 
-fn tokenize_swift_line(line: &str, mut in_block_comment: bool) -> (Vec<(Range<usize>, Highlight)>, bool) {
+fn tokenize_swift_line(
+    line: &str,
+    mut state: SwiftLineState,
+) -> (Vec<(Range<usize>, Highlight)>, SwiftLineState) {
     let mut spans = Vec::new();
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0;
 
     while i < len {
-        if in_block_comment {
+        if state.in_block_comment {
             let start = i;
             while i < len {
                 if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
                     i += 2;
-                    in_block_comment = false;
+                    state.in_block_comment = false;
                     break;
                 }
                 i += 1;
             }
             spans.push((start..i, Highlight::Swift(XCODE_COMMENT)));
+            continue;
+        }
+
+        if state.in_multiline_string {
+            let start = i;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len && bytes[i + 1] == b'(' {
+                    if i > start {
+                        spans.push((start..i, Highlight::Swift(XCODE_STRING)));
+                    }
+                    let interp_end = scan_interpolation(bytes, i, &mut spans);
+                    i = interp_end;
+                    break;
+                }
+                if i + 2 < len && bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                    i += 3;
+                    state.in_multiline_string = false;
+                    spans.push((start..i, Highlight::Swift(XCODE_STRING)));
+                    break;
+                }
+                i += 1;
+            }
+            if state.in_multiline_string && i == len && i > start {
+                spans.push((start..i, Highlight::Swift(XCODE_STRING)));
+            }
             continue;
         }
 
@@ -181,11 +207,11 @@ fn tokenize_swift_line(line: &str, mut in_block_comment: bool) -> (Vec<(Range<us
         if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
             let start = i;
             i += 2;
-            in_block_comment = true;
+            state.in_block_comment = true;
             while i < len {
                 if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
                     i += 2;
-                    in_block_comment = false;
+                    state.in_block_comment = false;
                     break;
                 }
                 i += 1;
@@ -194,12 +220,28 @@ fn tokenize_swift_line(line: &str, mut in_block_comment: bool) -> (Vec<(Range<us
             continue;
         }
 
-        // String literal
+        // Multiline string start """
+        if i + 2 < len && bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+            spans.push((i..i + 3, Highlight::Swift(XCODE_STRING)));
+            i += 3;
+            state.in_multiline_string = true;
+            continue;
+        }
+
+        // Single-line string literal with \(interpolation)
         if bytes[i] == b'"' {
-            let start = i;
+            let mut seg_start = i;
             i += 1;
             while i < len {
                 if bytes[i] == b'\\' && i + 1 < len {
+                    if bytes[i + 1] == b'(' {
+                        if i > seg_start {
+                            spans.push((seg_start..i, Highlight::Swift(XCODE_STRING)));
+                        }
+                        i = scan_interpolation(bytes, i, &mut spans);
+                        seg_start = i;
+                        continue;
+                    }
                     i += 2;
                     continue;
                 }
@@ -209,11 +251,24 @@ fn tokenize_swift_line(line: &str, mut in_block_comment: bool) -> (Vec<(Range<us
                 }
                 i += 1;
             }
-            spans.push((start..i, Highlight::Swift(XCODE_STRING)));
+            if i > seg_start {
+                spans.push((seg_start..i, Highlight::Swift(XCODE_STRING)));
+            }
             continue;
         }
 
-        // @Attribute or #Directive (e.g., @main, @State, #Preview)
+        // Closure shorthand $0, $1, ...
+        if bytes[i] == b'$' && i + 1 < len && bytes[i + 1].is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < len && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            spans.push((start..i, Highlight::Swift(XCODE_DOLLAR)));
+            continue;
+        }
+
+        // @Attribute or #Directive / #Macro
         if bytes[i] == b'@' || bytes[i] == b'#' {
             let start = i;
             i += 1;
@@ -228,7 +283,7 @@ fn tokenize_swift_line(line: &str, mut in_block_comment: bool) -> (Vec<(Range<us
             continue;
         }
 
-        // Member access / modifier after '.' (e.g. .imageScale, .large, .padding)
+        // Member access / modifier after '.'
         if bytes[i] == b'.' && i + 1 < len && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_') {
             spans.push((i..i + 1, Highlight::Swift(XCODE_PLAIN)));
             i += 1;
@@ -268,7 +323,6 @@ fn tokenize_swift_line(line: &str, mut in_block_comment: bool) -> (Vec<(Range<us
             } else if is_swift_builtin_type(word) || word.chars().next().is_some_and(|c| c.is_uppercase()) {
                 XCODE_TYPE
             } else if i < len && bytes[i] == b':' {
-                // Parameter label like systemName:
                 XCODE_MEMBER
             } else {
                 XCODE_PLAIN
@@ -277,12 +331,37 @@ fn tokenize_swift_line(line: &str, mut in_block_comment: bool) -> (Vec<(Range<us
             continue;
         }
 
-        // Whitespace or punctuation (advance by UTF-8 char boundary)
         let start = i;
         let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
         i += ch_len;
         spans.push((start..i, Highlight::Swift(XCODE_PLAIN)));
     }
 
-    (spans, in_block_comment)
+    (spans, state)
+}
+
+fn scan_interpolation(bytes: &[u8], backslash_idx: usize, spans: &mut Vec<(Range<usize>, Highlight)>) -> usize {
+    let mut i = backslash_idx + 2; // skip "\("
+    spans.push((backslash_idx..i, Highlight::Swift(XCODE_PLAIN)));
+    let expr_start = i;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        if bytes[i] == b'(' {
+            depth += 1;
+        } else if bytes[i] == b')' {
+            depth -= 1;
+            if depth == 0 {
+                if i > expr_start {
+                    spans.push((expr_start..i, Highlight::Swift(XCODE_TYPE)));
+                }
+                spans.push((i..i + 1, Highlight::Swift(XCODE_PLAIN)));
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    if i > expr_start {
+        spans.push((expr_start..i, Highlight::Swift(XCODE_TYPE)));
+    }
+    i
 }

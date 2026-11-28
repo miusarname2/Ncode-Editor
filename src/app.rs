@@ -1,12 +1,13 @@
 //! Application state, messages, update logic, and view routing.
 
 use crate::services::project_gen::{create_project_on_disk, NewProjectConfig};
-use crate::services::{dialogs, git};
+use crate::services::{dialogs, git, terminal};
 use crate::templates::PlatformTab;
 use crate::views::ide::workspace;
 use crate::views::{clone_dialog, project_wizard, welcome};
 use iced::widget::{mouse_area, text_editor};
-use iced::{clipboard, mouse, window, Element, Event, Point, Size, Subscription, Task};
+use iced::{clipboard, keyboard, mouse, window, Element, Event, Point, Size, Subscription, Task};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -211,7 +212,67 @@ pub enum ContextAction {
     SelectAll,
     DuplicateLine,
     ToggleComment,
+    InsertSwiftUIView,
+    InsertSwiftUIPreview,
     SaveFile,
+}
+
+pub struct FileBuffer {
+    pub content: text_editor::Content,
+    pub is_dirty: bool,
+    pub is_readonly: bool,
+    pub readonly_reason: Option<String>,
+    pub undo_stack: Vec<String>,
+    pub redo_stack: Vec<String>,
+}
+
+impl FileBuffer {
+    pub fn from_text(text: &str) -> Self {
+        Self {
+            content: text_editor::Content::with_text(text),
+            is_dirty: false,
+            is_readonly: false,
+            readonly_reason: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    pub fn push_undo_snapshot(&mut self) {
+        let current = self.content.text();
+        if self.undo_stack.last().is_some_and(|last| last == &current) {
+            return;
+        }
+        self.undo_stack.push(current);
+        if self.undo_stack.len() > 80 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if let Some(prev) = self.undo_stack.pop() {
+            let cur = self.content.text();
+            self.redo_stack.push(cur);
+            self.content = text_editor::Content::with_text(&prev);
+            self.is_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if let Some(next) = self.redo_stack.pop() {
+            let cur = self.content.text();
+            self.undo_stack.push(cur);
+            self.content = text_editor::Content::with_text(&next);
+            self.is_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 pub struct IdeState {
@@ -225,6 +286,7 @@ pub struct IdeState {
     pub current_file_name: String,
     pub has_item_swift: bool,
     pub editor_content: text_editor::Content,
+    pub buffers: HashMap<PathBuf, FileBuffer>,
     pub file_tree: Vec<FileNode>,
     pub sidebar_filter: String,
     pub sidebar_visible: bool,
@@ -238,15 +300,35 @@ pub struct IdeState {
     pub context_menu: Option<Point>,
     pub active_navigator_tab: usize,
     pub git_branch: Option<String>,
+    pub git_status_map: HashMap<PathBuf, char>,
+    pub git_commit_msg: String,
     pub build_status: String,
     pub is_running: bool,
     pub open_tabs: Vec<PathBuf>,
     pub has_unsaved_changes: bool,
+    pub last_error: Option<String>,
+    pub pending_close_tab: Option<PathBuf>,
+    pub pending_close_window: bool,
     pub search_query: String,
     pub replace_query: String,
     pub search_case_sensitive: bool,
     pub search_show_replace: bool,
     pub search_results: Vec<SearchMatch>,
+    // In-file Find & Go-to-Line
+    pub in_file_find_open: bool,
+    pub in_file_find_query: String,
+    pub in_file_replace_query: String,
+    pub in_file_matches: Vec<(usize, usize)>,
+    pub in_file_match_idx: usize,
+    pub goto_line_open: bool,
+    pub goto_line_input: String,
+    // Integrated Terminal
+    pub terminal_visible: bool,
+    pub terminal_output: String,
+    pub terminal_command: String,
+    pub terminal_running: bool,
+    // Real Xcode project.pbxproj settings
+    pub pbx_settings: Option<terminal::PbxSettings>,
 }
 
 impl IdeState {
@@ -295,6 +377,17 @@ impl IdeState {
             };
 
         let canvas_visible = should_show_canvas(&current_file_name, &loaded_code);
+        let mut buffers = HashMap::new();
+        if let Some(ref fpath) = selected_path {
+            buffers.insert(fpath.clone(), FileBuffer::from_text(&loaded_code));
+        }
+        let git_status_map = project_path
+            .as_deref()
+            .map(terminal::read_git_status)
+            .unwrap_or_default();
+        let pbx_settings = project_path
+            .as_deref()
+            .and_then(|p| terminal::load_pbx_settings(p, project_name));
 
         Self {
             project_name: project_name.to_string(),
@@ -307,6 +400,7 @@ impl IdeState {
             current_file_name,
             has_item_swift: has_swift_data,
             editor_content: text_editor::Content::with_text(&loaded_code),
+            buffers,
             file_tree,
             sidebar_filter: String::new(),
             sidebar_visible: true,
@@ -320,15 +414,76 @@ impl IdeState {
             context_menu: None,
             active_navigator_tab: 0,
             git_branch,
+            git_status_map,
+            git_commit_msg: String::new(),
             build_status: "Ready".into(),
             is_running: false,
             open_tabs,
             has_unsaved_changes: false,
+            last_error: None,
+            pending_close_tab: None,
+            pending_close_window: false,
             search_query: String::new(),
             replace_query: String::new(),
             search_case_sensitive: false,
             search_show_replace: false,
             search_results: Vec::new(),
+            in_file_find_open: false,
+            in_file_find_query: String::new(),
+            in_file_replace_query: String::new(),
+            in_file_matches: Vec::new(),
+            in_file_match_idx: 0,
+            goto_line_open: false,
+            goto_line_input: String::new(),
+            terminal_visible: false,
+            terminal_output: String::from("Ncode Integrated Terminal Ready.\n"),
+            terminal_command: String::new(),
+            terminal_running: false,
+            pbx_settings,
+        }
+    }
+
+    pub fn active_content(&self) -> &text_editor::Content {
+        if let Some(ref p) = self.selected_path
+            && let Some(buf) = self.buffers.get(p)
+        {
+            return &buf.content;
+        }
+        &self.editor_content
+    }
+
+    pub fn active_content_mut(&mut self) -> &mut text_editor::Content {
+        if let Some(ref p) = self.selected_path
+            && let Some(buf) = self.buffers.get_mut(p)
+        {
+            return &mut buf.content;
+        }
+        &mut self.editor_content
+    }
+
+    pub fn active_readonly_reason(&self) -> Option<&str> {
+        if let Some(ref p) = self.selected_path
+            && let Some(buf) = self.buffers.get(p)
+            && buf.is_readonly
+        {
+            return buf.readonly_reason.as_deref().or(Some("Read-only file"));
+        }
+        None
+    }
+
+    pub fn is_tab_dirty(&self, path: &PathBuf) -> bool {
+        self.buffers.get(path).is_some_and(|b| b.is_dirty)
+    }
+
+    pub fn any_dirty(&self) -> bool {
+        self.buffers.values().any(|b| b.is_dirty) || self.has_unsaved_changes
+    }
+
+    pub fn sync_dirty_flag(&mut self) {
+        if let Some(ref p) = self.selected_path
+            && let Some(buf) = self.buffers.get(p)
+        {
+            self.has_unsaved_changes = buf.is_dirty;
         }
     }
 
@@ -359,19 +514,25 @@ impl IdeState {
             self.open_tabs.push(path.clone());
         }
 
-        if let Ok(content) = std::fs::read_to_string(&path) {
+        if let Some(existing) = self.buffers.get(&path) {
             if !self.canvas_user_hidden {
-                self.canvas_visible = should_show_canvas(&self.current_file_name, &content);
+                let text = existing.content.text();
+                self.canvas_visible = should_show_canvas(&self.current_file_name, &text);
             }
-            self.editor_content = text_editor::Content::with_text(&content);
+            self.has_unsaved_changes = existing.is_dirty;
         } else {
+            let buffer = load_buffer_from_disk(&path);
             if !self.canvas_user_hidden {
-                self.canvas_visible = false;
+                let text = buffer.content.text();
+                self.canvas_visible = !buffer.is_readonly && should_show_canvas(&self.current_file_name, &text);
             }
-            self.editor_content = text_editor::Content::with_text("// Binary or unreadable file");
+            self.has_unsaved_changes = buffer.is_dirty;
+            self.buffers.insert(path, buffer);
         }
-        self.has_unsaved_changes = false;
         self.context_menu = None;
+        if self.in_file_find_open {
+            self.recompute_in_file_matches();
+        }
     }
 
     pub fn run_workspace_search(&mut self) {
@@ -443,8 +604,11 @@ impl IdeState {
 
             if updated != content && std::fs::write(&fpath, &updated).is_ok() {
                 modified_count += 1;
+                if let Some(buf) = self.buffers.get_mut(&fpath) {
+                    buf.content = text_editor::Content::with_text(&updated);
+                    buf.is_dirty = false;
+                }
                 if self.selected_path.as_ref() == Some(&fpath) {
-                    self.editor_content = text_editor::Content::with_text(&updated);
                     self.has_unsaved_changes = false;
                 }
             }
@@ -465,14 +629,32 @@ impl IdeState {
     }
 
     pub fn save_current_file(&mut self) {
-        if let Some(ref path) = self.selected_path
-            && path.is_file()
-        {
-            if let Err(err) = std::fs::write(path, self.editor_content.text()) {
-                eprintln!("Failed to save {}: {err}", path.display());
-            } else {
+        let Some(ref path) = self.selected_path else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        if let Some(reason) = self.active_readonly_reason() {
+            self.last_error = Some(format!("Cannot save: {reason}"));
+            return;
+        }
+
+        let text = self.active_content().text();
+        match std::fs::write(path, text) {
+            Ok(()) => {
+                if let Some(buf) = self.buffers.get_mut(path) {
+                    buf.is_dirty = false;
+                }
                 self.has_unsaved_changes = false;
+                self.last_error = None;
                 self.build_status = "Saved".into();
+                if let Some(ref root) = self.project_path {
+                    self.git_status_map = terminal::read_git_status(root);
+                }
+            }
+            Err(err) => {
+                self.last_error = Some(format!("Failed to save {}: {err}", path.display()));
             }
         }
     }
@@ -480,6 +662,190 @@ impl IdeState {
     pub fn refresh_tree(&mut self) {
         if let Some(ref path) = self.project_path {
             self.file_tree = scan_directory(path, 0);
+            self.git_status_map = terminal::read_git_status(path);
+        }
+    }
+
+    pub fn recompute_in_file_matches(&mut self) {
+        self.in_file_matches.clear();
+        self.in_file_match_idx = 0;
+        let q = self.in_file_find_query.trim();
+        if q.is_empty() {
+            return;
+        }
+        let q_lower = q.to_lowercase();
+        let text = self.active_content().text();
+        for (line_idx, line) in text.lines().enumerate() {
+            let line_lower = line.to_lowercase();
+            let mut offset = 0;
+            while let Some(pos) = line_lower[offset..].find(&q_lower) {
+                let col_chars = line[..offset + pos].chars().count();
+                self.in_file_matches.push((line_idx, col_chars));
+                offset += pos + q_lower.len().max(1);
+            }
+        }
+    }
+
+    pub fn jump_to_line(&mut self, line_1_based: usize) {
+        let target_line = line_1_based.saturating_sub(1);
+        let content = self.active_content_mut();
+        let max_line = content.line_count().saturating_sub(1);
+        let clamped = target_line.min(max_line);
+        content.perform(text_editor::Action::Move(text_editor::Motion::DocumentStart));
+        for _ in 0..clamped {
+            content.perform(text_editor::Action::Move(text_editor::Motion::Down));
+        }
+    }
+
+    pub fn toggle_comment_current(&mut self) {
+        let ext = self.current_extension.clone();
+        let prefix = comment_prefix_for_ext(&ext);
+        let prefix_sp = format!("{prefix} ");
+
+        let content = self.active_content_mut();
+        let full_text = content.text();
+        let mut lines: Vec<String> = full_text.lines().map(String::from).collect();
+        if lines.is_empty() {
+            return;
+        }
+
+        let cursor = content.cursor();
+        let cur_line = cursor.position.line.min(lines.len() - 1);
+        let (start_line, end_line) = if let Some(sel) = cursor.selection {
+            let a = sel.line.min(cur_line).min(lines.len() - 1);
+            let b = sel.line.max(cur_line).min(lines.len() - 1);
+            (a, b)
+        } else {
+            (cur_line, cur_line)
+        };
+
+        let all_commented = (start_line..=end_line).all(|i| {
+            let t = lines[i].trim_start();
+            t.is_empty() || t.starts_with(prefix)
+        });
+
+        for line in lines.iter_mut().take(end_line + 1).skip(start_line) {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let indent_len = line.len() - trimmed.len();
+            let indent = line[..indent_len].to_string();
+            if all_commented {
+                if let Some(rest) = trimmed.strip_prefix(&prefix_sp) {
+                    *line = format!("{indent}{rest}");
+                } else if let Some(rest) = trimmed.strip_prefix(prefix) {
+                    *line = format!("{indent}{rest}");
+                }
+            } else {
+                *line = format!("{indent}{prefix_sp}{trimmed}");
+            }
+        }
+
+        let new_text = lines.join("\n") + if full_text.ends_with('\n') { "\n" } else { "" };
+        if let Some(ref p) = self.selected_path
+            && let Some(buf) = self.buffers.get_mut(p)
+        {
+            buf.push_undo_snapshot();
+            buf.content = text_editor::Content::with_text(&new_text);
+            buf.is_dirty = true;
+        } else {
+            self.editor_content = text_editor::Content::with_text(&new_text);
+        }
+        self.has_unsaved_changes = true;
+    }
+
+    pub fn duplicate_selection_or_line(&mut self) {
+        if let Some(sel) = self.active_content().selection() {
+            let content = self.active_content_mut();
+            content.perform(text_editor::Action::Move(text_editor::Motion::Right));
+            content.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(sel))));
+            self.has_unsaved_changes = true;
+            if let Some(ref p) = self.selected_path
+                && let Some(buf) = self.buffers.get_mut(p)
+            {
+                buf.is_dirty = true;
+            }
+            return;
+        }
+
+        let line_idx = self.active_content().cursor().position.line;
+        let text = self.active_content().text();
+        if let Some(line_str) = text.lines().nth(line_idx) {
+            let dup = format!("\n{line_str}");
+            let content = self.active_content_mut();
+            content.perform(text_editor::Action::Move(text_editor::Motion::End));
+            content.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(dup))));
+            self.has_unsaved_changes = true;
+            if let Some(ref p) = self.selected_path
+                && let Some(buf) = self.buffers.get_mut(p)
+            {
+                buf.is_dirty = true;
+            }
+        }
+    }
+
+    pub fn handle_auto_indent_enter(&mut self) {
+        let line_idx = self.active_content().cursor().position.line;
+        let text = self.active_content().text();
+        let line = text.lines().nth(line_idx).unwrap_or("");
+        let indent_len = line.len() - line.trim_start().len();
+        let mut indent = line[..indent_len].to_string();
+        let trimmed_end = line.trim_end();
+        if trimmed_end.ends_with('{') || trimmed_end.ends_with(':') || trimmed_end.ends_with('(') {
+            indent.push_str("    ");
+        }
+        let insert = format!("\n{indent}");
+        if let Some(ref p) = self.selected_path
+            && let Some(buf) = self.buffers.get_mut(p)
+        {
+            buf.push_undo_snapshot();
+            buf.content.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(insert))));
+            buf.is_dirty = true;
+        } else {
+            self.editor_content.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(insert))));
+        }
+        self.has_unsaved_changes = true;
+    }
+
+    pub fn handle_tab_indent(&mut self, shift: bool) {
+        if !shift {
+            let spaces = "    ".to_string();
+            if let Some(ref p) = self.selected_path
+                && let Some(buf) = self.buffers.get_mut(p)
+            {
+                buf.push_undo_snapshot();
+                buf.content.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(spaces))));
+                buf.is_dirty = true;
+            } else {
+                self.editor_content.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(spaces))));
+            }
+            self.has_unsaved_changes = true;
+        } else {
+            let line_idx = self.active_content().cursor().position.line;
+            let full_text = self.active_content().text();
+            let mut lines: Vec<String> = full_text.lines().map(String::from).collect();
+            if let Some(line) = lines.get_mut(line_idx) {
+                let mut removed = 0;
+                while removed < 4 && line.starts_with(' ') {
+                    line.remove(0);
+                    removed += 1;
+                }
+                if removed == 0 && line.starts_with('\t') {
+                    line.remove(0);
+                }
+                let new_text = lines.join("\n") + if full_text.ends_with('\n') { "\n" } else { "" };
+                if let Some(ref p) = self.selected_path
+                    && let Some(buf) = self.buffers.get_mut(p)
+                {
+                    buf.push_undo_snapshot();
+                    buf.content = text_editor::Content::with_text(&new_text);
+                    buf.is_dirty = true;
+                } else {
+                    self.editor_content = text_editor::Content::with_text(&new_text);
+                }
+                self.has_unsaved_changes = true;
+            }
         }
     }
 
@@ -526,6 +892,64 @@ impl IdeState {
         }
         self.editor_content = text_editor::Content::with_text(&fallback);
         self.has_unsaved_changes = false;
+    }
+}
+
+fn load_buffer_from_disk(path: &std::path::Path) -> FileBuffer {
+    const MAX_EDITABLE_BYTES: u64 = 2 * 1024 * 1024; // 2 MB
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.len() > MAX_EDITABLE_BYTES
+    {
+        return FileBuffer {
+            content: text_editor::Content::with_text("// File too large (>2 MB) — opened in read-only mode."),
+            is_dirty: false,
+            is_readonly: true,
+            readonly_reason: Some("Large file (>2 MB) is read-only".into()),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        };
+    }
+
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            if bytes.contains(&0) {
+                return FileBuffer {
+                    content: text_editor::Content::with_text("// Binary file — editing disabled to protect file integrity."),
+                    is_dirty: false,
+                    is_readonly: true,
+                    readonly_reason: Some("Binary file is read-only".into()),
+                    undo_stack: Vec::new(),
+                    redo_stack: Vec::new(),
+                };
+            }
+            match String::from_utf8(bytes) {
+                Ok(text) => FileBuffer::from_text(&text),
+                Err(_) => FileBuffer {
+                    content: text_editor::Content::with_text("// Non-UTF-8 file — opened in read-only mode."),
+                    is_dirty: false,
+                    is_readonly: true,
+                    readonly_reason: Some("Non-UTF-8 file is read-only".into()),
+                    undo_stack: Vec::new(),
+                    redo_stack: Vec::new(),
+                },
+            }
+        }
+        Err(err) => FileBuffer {
+            content: text_editor::Content::with_text(&format!("// Could not read file: {err}")),
+            is_dirty: false,
+            is_readonly: true,
+            readonly_reason: Some(format!("Unreadable file: {err}")),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        },
+    }
+}
+
+fn comment_prefix_for_ext(ext: &str) -> &'static str {
+    match ext {
+        "py" | "yml" | "yaml" | "toml" | "sh" | "bash" | "zsh" | "gitignore" | "rb" => "#",
+        "sql" | "lua" => "--",
+        _ => "//",
     }
 }
 
@@ -751,6 +1175,38 @@ pub enum Message {
     IdeDismissContextMenu,
     IdeContextAction(ContextAction),
     IdeClipboardPaste(Option<String>),
+    IdeDismissError,
+    IdeConfirmDiscardTab,
+    IdeCancelDiscardTab,
+    IdeConfirmCloseWindow,
+    IdeCancelCloseWindow,
+    // In-file Find & Go-to-Line
+    IdeToggleInFileFind,
+    IdeInFileFindChanged(String),
+    IdeInFileReplaceChanged(String),
+    IdeInFileFindNext,
+    IdeInFileFindPrev,
+    IdeInFileReplaceOne,
+    IdeInFileReplaceAll,
+    IdeToggleGotoLine,
+    IdeGotoLineChanged(String),
+    IdeGotoLineSubmit,
+    // Integrated Terminal
+    IdeToggleTerminal,
+    IdeTerminalCommandChanged(String),
+    IdeTerminalRunCommand,
+    IdeTerminalClear,
+    IdeTerminalStreamEvent(terminal::TerminalEvent),
+    // Git Source Control
+    IdeGitCommitMsgChanged(String),
+    IdeGitStageAndCommit,
+    IdeGitPush,
+    // Real Xcode project.pbxproj Settings
+    IdePbxBundleIdChanged(String),
+    IdePbxDeploymentTargetChanged(String),
+    IdePbxVersionChanged(String),
+    IdePbxBuildChanged(String),
+    IdePbxSave,
     IdeSelectItem(IdeItem),
     IdeSettingsTab(IdeTab),
     IdeEditorAction(text_editor::Action),
@@ -770,6 +1226,10 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             return window::oldest().and_then(window::toggle_maximize);
         }
         Message::CloseWindow => {
+            if state.screen == Screen::Ide && state.ide.any_dirty() && !state.ide.pending_close_window {
+                state.ide.pending_close_window = true;
+                return Task::none();
+            }
             if let Some(flag) = &state.clone_form.cancel_flag {
                 flag.store(true, Ordering::Relaxed);
             }
@@ -1107,6 +1567,93 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.ide.dragging_splitter = None;
             }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                if state.screen != Screen::Ide {
+                    return Task::none();
+                }
+                let ctrl = modifiers.control() || modifiers.command();
+                let shift = modifiers.shift();
+
+                if ctrl {
+                    match key.as_ref() {
+                        keyboard::Key::Character("s") | keyboard::Key::Character("S") => {
+                            state.ide.save_current_file();
+                        }
+                        keyboard::Key::Character("f") | keyboard::Key::Character("F") => {
+                            state.ide.in_file_find_open = !state.ide.in_file_find_open;
+                            if state.ide.in_file_find_open {
+                                state.ide.goto_line_open = false;
+                                state.ide.recompute_in_file_matches();
+                            }
+                        }
+                        keyboard::Key::Character("g") | keyboard::Key::Character("G") => {
+                            state.ide.goto_line_open = !state.ide.goto_line_open;
+                            if state.ide.goto_line_open {
+                                state.ide.in_file_find_open = false;
+                            }
+                        }
+                        keyboard::Key::Character("z") | keyboard::Key::Character("Z") => {
+                            if let Some(ref p) = state.ide.selected_path.clone()
+                                && let Some(buf) = state.ide.buffers.get_mut(p)
+                            {
+                                let changed = if shift { buf.redo() } else { buf.undo() };
+                                if changed {
+                                    state.ide.sync_dirty_flag();
+                                }
+                            }
+                        }
+                        keyboard::Key::Character("y") | keyboard::Key::Character("Y") => {
+                            if let Some(ref p) = state.ide.selected_path.clone()
+                                && let Some(buf) = state.ide.buffers.get_mut(p)
+                                && buf.redo()
+                            {
+                                state.ide.sync_dirty_flag();
+                            }
+                        }
+                        keyboard::Key::Character("/") => {
+                            if state.ide.active_readonly_reason().is_none() {
+                                state.ide.toggle_comment_current();
+                            }
+                        }
+                        keyboard::Key::Character("d") | keyboard::Key::Character("D") => {
+                            if state.ide.active_readonly_reason().is_none() {
+                                state.ide.duplicate_selection_or_line();
+                            }
+                        }
+                        keyboard::Key::Character("b") | keyboard::Key::Character("B") => {
+                            state.ide.sidebar_visible = !state.ide.sidebar_visible;
+                        }
+                        keyboard::Key::Character("j") | keyboard::Key::Character("J") | keyboard::Key::Character("`") => {
+                            state.ide.terminal_visible = !state.ide.terminal_visible;
+                        }
+                        keyboard::Key::Character("w") | keyboard::Key::Character("W") => {
+                            if let Some(p) = state.ide.selected_path.clone() {
+                                return update(state, Message::IdeCloseTab(p));
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match key.as_ref() {
+                        keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                            state.ide.context_menu = None;
+                            state.ide.in_file_find_open = false;
+                            state.ide.goto_line_open = false;
+                            state.ide.pending_close_tab = None;
+                            state.ide.pending_close_window = false;
+                        }
+                        keyboard::Key::Named(keyboard::key::Named::Tab)
+                            if !state.ide.show_project_settings
+                                && !state.ide.in_file_find_open
+                                && !state.ide.goto_line_open
+                                && state.ide.active_readonly_reason().is_none() =>
+                        {
+                            state.ide.handle_tab_indent(shift);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
         Message::IdeSearchQueryChanged(q) => {
@@ -1136,8 +1683,16 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.ide.context_menu = None;
             match action {
                 ContextAction::Cut => {
-                    if let Some(sel) = state.ide.editor_content.selection() {
-                        state.ide.editor_content.perform(text_editor::Action::Edit(
+                    if state.ide.active_readonly_reason().is_none()
+                        && let Some(sel) = state.ide.active_content().selection()
+                    {
+                        if let Some(ref p) = state.ide.selected_path.clone()
+                            && let Some(buf) = state.ide.buffers.get_mut(p)
+                        {
+                            buf.push_undo_snapshot();
+                            buf.is_dirty = true;
+                        }
+                        state.ide.active_content_mut().perform(text_editor::Action::Edit(
                             text_editor::Edit::Backspace,
                         ));
                         state.ide.has_unsaved_changes = true;
@@ -1145,49 +1700,43 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     }
                 }
                 ContextAction::Copy => {
-                    if let Some(sel) = state.ide.editor_content.selection() {
+                    if let Some(sel) = state.ide.active_content().selection() {
                         return clipboard::write(sel);
                     }
                 }
                 ContextAction::Paste => {
-                    return clipboard::read().map(Message::IdeClipboardPaste);
+                    if state.ide.active_readonly_reason().is_none() {
+                        return clipboard::read().map(Message::IdeClipboardPaste);
+                    }
                 }
                 ContextAction::SelectAll => {
-                    state.ide.editor_content.perform(text_editor::Action::SelectAll);
+                    state.ide.active_content_mut().perform(text_editor::Action::SelectAll);
                 }
                 ContextAction::DuplicateLine => {
-                    let line_idx = state.ide.editor_content.cursor().position.line;
-                    let text = state.ide.editor_content.text();
-                    let lines: Vec<&str> = text.lines().collect();
-                    if let Some(line_str) = lines.get(line_idx) {
-                        let dup = format!("\n{}", line_str);
-                        state.ide.editor_content.perform(text_editor::Action::Move(
-                            text_editor::Motion::End,
-                        ));
-                        state.ide.editor_content.perform(text_editor::Action::Edit(
-                            text_editor::Edit::Paste(Arc::new(dup)),
+                    if state.ide.active_readonly_reason().is_none() {
+                        state.ide.duplicate_selection_or_line();
+                    }
+                }
+                ContextAction::ToggleComment => {
+                    if state.ide.active_readonly_reason().is_none() {
+                        state.ide.toggle_comment_current();
+                    }
+                }
+                ContextAction::InsertSwiftUIView => {
+                    if state.ide.active_readonly_reason().is_none() {
+                        let snippet = "\nstruct NewSubview: View {\n    var body: some View {\n        VStack(spacing: 12) {\n            Text(\"Hello\")\n        }\n        .padding()\n    }\n}\n";
+                        state.ide.active_content_mut().perform(text_editor::Action::Edit(
+                            text_editor::Edit::Paste(Arc::new(snippet.to_string())),
                         ));
                         state.ide.has_unsaved_changes = true;
                     }
                 }
-                ContextAction::ToggleComment => {
-                    let line_idx = state.ide.editor_content.cursor().position.line;
-                    let full_text = state.ide.editor_content.text();
-                    let mut lines: Vec<String> = full_text.lines().map(String::from).collect();
-                    if let Some(line) = lines.get_mut(line_idx) {
-                        let trimmed = line.trim_start();
-                        let indent_len = line.len() - trimmed.len();
-                        let indent = &line[..indent_len];
-                        if let Some(rest) = trimmed.strip_prefix("// ") {
-                            *line = format!("{indent}{rest}");
-                        } else if let Some(rest) = trimmed.strip_prefix("//") {
-                            *line = format!("{indent}{rest}");
-                        } else {
-                            *line = format!("{indent}// {trimmed}");
-                        }
-                        let new_text = lines.join("\n")
-                            + if full_text.ends_with('\n') { "\n" } else { "" };
-                        state.ide.editor_content = text_editor::Content::with_text(&new_text);
+                ContextAction::InsertSwiftUIPreview => {
+                    if state.ide.active_readonly_reason().is_none() {
+                        let snippet = "\n#Preview {\n    ContentView()\n}\n";
+                        state.ide.active_content_mut().perform(text_editor::Action::Edit(
+                            text_editor::Edit::Paste(Arc::new(snippet.to_string())),
+                        ));
                         state.ide.has_unsaved_changes = true;
                     }
                 }
@@ -1197,12 +1746,222 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             }
         }
         Message::IdeClipboardPaste(Some(clip)) => {
-            state.ide.editor_content.perform(text_editor::Action::Edit(
-                text_editor::Edit::Paste(Arc::new(clip)),
-            ));
-            state.ide.has_unsaved_changes = true;
+            if state.ide.active_readonly_reason().is_none() {
+                if let Some(ref p) = state.ide.selected_path.clone()
+                    && let Some(buf) = state.ide.buffers.get_mut(p)
+                {
+                    buf.push_undo_snapshot();
+                    buf.is_dirty = true;
+                }
+                state.ide.active_content_mut().perform(text_editor::Action::Edit(
+                    text_editor::Edit::Paste(Arc::new(clip)),
+                ));
+                state.ide.has_unsaved_changes = true;
+            }
         }
         Message::IdeClipboardPaste(None) => {}
+        Message::IdeDismissError => {
+            state.ide.last_error = None;
+        }
+        Message::IdeConfirmDiscardTab => {
+            if let Some(path) = state.ide.pending_close_tab.take() {
+                state.ide.buffers.remove(&path);
+                state.ide.open_tabs.retain(|p| p != &path);
+                if state.ide.selected_path.as_ref() == Some(&path) {
+                    if let Some(next) = state.ide.open_tabs.last().cloned() {
+                        state.ide.open_file_path(next);
+                    } else {
+                        state.ide.selected_path = None;
+                        state.ide.show_project_settings = true;
+                    }
+                }
+            }
+        }
+        Message::IdeCancelDiscardTab => {
+            state.ide.pending_close_tab = None;
+        }
+        Message::IdeConfirmCloseWindow => {
+            state.ide.pending_close_window = false;
+            return iced::exit();
+        }
+        Message::IdeCancelCloseWindow => {
+            state.ide.pending_close_window = false;
+        }
+        Message::IdeToggleInFileFind => {
+            state.ide.in_file_find_open = !state.ide.in_file_find_open;
+            if state.ide.in_file_find_open {
+                state.ide.goto_line_open = false;
+                state.ide.recompute_in_file_matches();
+            }
+        }
+        Message::IdeInFileFindChanged(q) => {
+            state.ide.in_file_find_query = q;
+            state.ide.recompute_in_file_matches();
+        }
+        Message::IdeInFileReplaceChanged(r) => {
+            state.ide.in_file_replace_query = r;
+        }
+        Message::IdeInFileFindNext => {
+            if !state.ide.in_file_matches.is_empty() {
+                state.ide.in_file_match_idx = (state.ide.in_file_match_idx + 1) % state.ide.in_file_matches.len();
+                let (line, _) = state.ide.in_file_matches[state.ide.in_file_match_idx];
+                state.ide.jump_to_line(line + 1);
+            }
+        }
+        Message::IdeInFileFindPrev => {
+            if !state.ide.in_file_matches.is_empty() {
+                let len = state.ide.in_file_matches.len();
+                state.ide.in_file_match_idx = (state.ide.in_file_match_idx + len - 1) % len;
+                let (line, _) = state.ide.in_file_matches[state.ide.in_file_match_idx];
+                state.ide.jump_to_line(line + 1);
+            }
+        }
+        Message::IdeInFileReplaceOne | Message::IdeInFileReplaceAll => {
+            let q = state.ide.in_file_find_query.clone();
+            if !q.is_empty() && state.ide.active_readonly_reason().is_none() {
+                let r = state.ide.in_file_replace_query.clone();
+                let current = state.ide.active_content().text();
+                let updated = if matches!(message, Message::IdeInFileReplaceAll) {
+                    replace_case_insensitive(&current, &q, &r)
+                } else if let Some(pos) = current.to_lowercase().find(&q.to_lowercase()) {
+                    format!("{}{}{}", &current[..pos], r, &current[pos + q.len()..])
+                } else {
+                    current.clone()
+                };
+                if updated != current {
+                    if let Some(ref p) = state.ide.selected_path.clone()
+                        && let Some(buf) = state.ide.buffers.get_mut(p)
+                    {
+                        buf.push_undo_snapshot();
+                        buf.content = text_editor::Content::with_text(&updated);
+                        buf.is_dirty = true;
+                    } else {
+                        state.ide.editor_content = text_editor::Content::with_text(&updated);
+                    }
+                    state.ide.has_unsaved_changes = true;
+                    state.ide.recompute_in_file_matches();
+                }
+            }
+        }
+        Message::IdeToggleGotoLine => {
+            state.ide.goto_line_open = !state.ide.goto_line_open;
+            if state.ide.goto_line_open {
+                state.ide.in_file_find_open = false;
+            }
+        }
+        Message::IdeGotoLineChanged(val) => {
+            state.ide.goto_line_input = val;
+        }
+        Message::IdeGotoLineSubmit => {
+            if let Ok(line_num) = state.ide.goto_line_input.trim().parse::<usize>() {
+                state.ide.jump_to_line(line_num);
+                state.ide.goto_line_open = false;
+            }
+        }
+        Message::IdeToggleTerminal => {
+            state.ide.terminal_visible = !state.ide.terminal_visible;
+        }
+        Message::IdeTerminalCommandChanged(cmd) => {
+            state.ide.terminal_command = cmd;
+        }
+        Message::IdeTerminalRunCommand => {
+            let cmd = state.ide.terminal_command.trim().to_string();
+            if cmd.is_empty() {
+                return Task::none();
+            }
+            let cwd = state
+                .ide
+                .project_path
+                .clone()
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            state.ide.terminal_visible = true;
+            state.ide.terminal_running = true;
+            state.ide.terminal_output.push_str(&format!("\n$ {cmd}\n"));
+            state.ide.terminal_command.clear();
+            let stream = terminal::run_shell_command(cmd, cwd);
+            return Task::run(stream, Message::IdeTerminalStreamEvent);
+        }
+        Message::IdeTerminalClear => {
+            state.ide.terminal_output.clear();
+        }
+        Message::IdeTerminalStreamEvent(ev) => match ev {
+            terminal::TerminalEvent::Output(chunk) => {
+                state.ide.terminal_output.push_str(&chunk);
+                if state.ide.terminal_output.len() > 24000 {
+                    let drain_to = state.ide.terminal_output.len() - 16000;
+                    state.ide.terminal_output.drain(..drain_to);
+                }
+            }
+            terminal::TerminalEvent::Exited(code) => {
+                state.ide.terminal_running = false;
+                state.ide.is_running = false;
+                state.ide.build_status = if code == 0 { "Succeeded".into() } else { format!("Exited ({code})") };
+                state.ide.terminal_output.push_str(&format!("[Process exited with code {code}]\n"));
+            }
+        }
+        Message::IdeGitCommitMsgChanged(msg) => {
+            state.ide.git_commit_msg = msg;
+        }
+        Message::IdeGitStageAndCommit => {
+            let Some(ref root) = state.ide.project_path else {
+                return Task::none();
+            };
+            let msg = state.ide.git_commit_msg.trim().to_string();
+            if msg.is_empty() {
+                state.ide.last_error = Some("Enter a commit message first.".into());
+                return Task::none();
+            }
+            let safe_msg = msg.replace('"', "\\\"");
+            let cmd = format!("git add -A && git commit -m \"{safe_msg}\"");
+            state.ide.terminal_visible = true;
+            state.ide.terminal_running = true;
+            state.ide.terminal_output.push_str(&format!("\n$ {cmd}\n"));
+            state.ide.git_commit_msg.clear();
+            let stream = terminal::run_shell_command(cmd, root.clone());
+            return Task::run(stream, Message::IdeTerminalStreamEvent);
+        }
+        Message::IdeGitPush => {
+            if let Some(ref root) = state.ide.project_path {
+                state.ide.terminal_visible = true;
+                state.ide.terminal_running = true;
+                state.ide.terminal_output.push_str("\n$ git push\n");
+                let stream = terminal::run_shell_command("git push".into(), root.clone());
+                return Task::run(stream, Message::IdeTerminalStreamEvent);
+            }
+        }
+        Message::IdePbxBundleIdChanged(v) => {
+            if let Some(ref mut pbx) = state.ide.pbx_settings {
+                pbx.bundle_id = v;
+            }
+        }
+        Message::IdePbxDeploymentTargetChanged(v) => {
+            if let Some(ref mut pbx) = state.ide.pbx_settings {
+                pbx.deployment_target = v;
+            }
+        }
+        Message::IdePbxVersionChanged(v) => {
+            if let Some(ref mut pbx) = state.ide.pbx_settings {
+                pbx.marketing_version = v;
+            }
+        }
+        Message::IdePbxBuildChanged(v) => {
+            if let Some(ref mut pbx) = state.ide.pbx_settings {
+                pbx.build_number = v;
+            }
+        }
+        Message::IdePbxSave => {
+            if let Some(ref pbx) = state.ide.pbx_settings {
+                match terminal::save_pbx_settings(pbx) {
+                    Ok(()) => {
+                        state.ide.build_status = "pbxproj Saved".into();
+                        state.ide.last_error = None;
+                    }
+                    Err(e) => {
+                        state.ide.last_error = Some(e);
+                    }
+                }
+            }
+        }
         Message::IdeNavigatorTab(idx) => {
             state.ide.active_navigator_tab = idx;
         }
@@ -1221,6 +1980,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.ide.show_project_settings = true;
         }
         Message::IdeCloseTab(path) => {
+            if state.ide.is_tab_dirty(&path) {
+                state.ide.pending_close_tab = Some(path);
+                return Task::none();
+            }
+            state.ide.buffers.remove(&path);
             state.ide.open_tabs.retain(|p| p != &path);
             if state.ide.selected_path.as_ref() == Some(&path) {
                 if let Some(next) = state.ide.open_tabs.last().cloned() {
@@ -1245,18 +2009,73 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::IdeEditorAction(action) => {
             let is_edit = action.is_edit();
-            state.ide.editor_content.perform(action);
+            if is_edit && state.ide.active_readonly_reason().is_some() {
+                return Task::none();
+            }
+
+            // Intercept Enter for auto-indentation & auto-close pairs
+            if let text_editor::Action::Edit(text_editor::Edit::Enter) = action {
+                state.ide.handle_auto_indent_enter();
+                state.ide.build_status = "Edited".into();
+                return Task::none();
+            }
+
+            if let text_editor::Action::Edit(text_editor::Edit::Insert(ch)) = &action {
+                let pair = match ch {
+                    '(' => Some(')'),
+                    '[' => Some(']'),
+                    '{' => Some('}'),
+                    '"' => Some('"'),
+                    _ => None,
+                };
+                if let Some(close_ch) = pair {
+                    if let Some(ref p) = state.ide.selected_path.clone()
+                        && let Some(buf) = state.ide.buffers.get_mut(p)
+                    {
+                        buf.push_undo_snapshot();
+                        buf.is_dirty = true;
+                    }
+                    let content = state.ide.active_content_mut();
+                    content.perform(text_editor::Action::Edit(text_editor::Edit::Insert(*ch)));
+                    content.perform(text_editor::Action::Edit(text_editor::Edit::Insert(close_ch)));
+                    content.perform(text_editor::Action::Move(text_editor::Motion::Left));
+                    state.ide.has_unsaved_changes = true;
+                    state.ide.build_status = "Edited".into();
+                    return Task::none();
+                }
+            }
+
             if is_edit {
+                if let Some(ref p) = state.ide.selected_path.clone()
+                    && let Some(buf) = state.ide.buffers.get_mut(p)
+                {
+                    buf.push_undo_snapshot();
+                    buf.is_dirty = true;
+                }
                 state.ide.has_unsaved_changes = true;
                 state.ide.build_status = "Edited".into();
             }
+
+            state.ide.active_content_mut().perform(action);
         }
         Message::IdeRunProject => {
+            let cwd = state
+                .ide
+                .project_path
+                .clone()
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let cmd = terminal::detect_run_command(&cwd, state.ide.selected_path.as_ref());
             state.ide.is_running = true;
-            state.ide.build_status = "Running on iPhone 15 Pro".into();
+            state.ide.terminal_visible = true;
+            state.ide.terminal_running = true;
+            state.ide.build_status = "Running...".into();
+            state.ide.terminal_output.push_str(&format!("\n$ {cmd}\n"));
+            let stream = terminal::run_shell_command(cmd, cwd);
+            return Task::run(stream, Message::IdeTerminalStreamEvent);
         }
         Message::IdeStopProject => {
             state.ide.is_running = false;
+            state.ide.terminal_running = false;
             state.ide.build_status = "Ready".into();
         }
     }

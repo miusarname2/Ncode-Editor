@@ -254,6 +254,74 @@ pub const ICON_VISION_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" 
   <path d="M2 5.5 C2 3.5 4.5 2.5 9 2.5 C13.5 2.5 16 3.5 16 5.5 L16 8.5 C16 10.2 14.2 11.2 12.2 11.2 C10.8 11.2 10.1 10 9 10 C7.9 10 7.2 11.2 5.8 11.2 C3.8 11.2 2 10.2 2 8.5 Z" fill="none" stroke="#48A4FF" stroke-width="1.3"/>
 </svg>"##;
 
+// Material-style file extension icons
+pub const ICON_MAT_RUST_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <circle cx="9" cy="9" r="6.5" fill="none" stroke="#FF7043" stroke-width="1.6" stroke-dasharray="2.4 1.3"/>
+  <path d="M6.2 12 L6.2 6.2 L9.5 6.2 C10.9 6.2 11.6 6.9 11.6 7.9 C11.6 8.8 10.9 9.4 9.7 9.6 L11.8 12 M6.2 9.5 L9.3 9.5" fill="none" stroke="#FF7043" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_MAT_JS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <rect x="2" y="2" width="14" height="14" rx="2.5" fill="#F7DF1E"/>
+  <path d="M8 10.5 L8 13 C8 14 7.3 14.5 6.4 14.5 C5.7 14.5 5.2 14.2 4.9 13.7 M10.2 13.8 C10.7 14.3 11.4 14.5 12.2 14.5 C13.2 14.5 13.8 14 13.8 13.2 C13.8 12.4 13.1 12.1 12 11.8 C11 11.5 10.4 11.2 10.4 10.4 C10.4 9.6 11.1 9.1 12 9.1 C12.8 9.1 13.3 9.3 13.7 9.7" fill="none" stroke="#1E1E1E" stroke-width="1.4" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_MAT_TS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <rect x="2" y="2" width="14" height="14" rx="2.5" fill="#3178C6"/>
+  <path d="M4.5 9.2 L9 9.2 M6.75 9.2 L6.75 14.4 M10.4 13.8 C10.9 14.3 11.5 14.5 12.3 14.5 C13.3 14.5 13.9 14 13.9 13.2 C13.9 12.4 13.2 12.1 12.1 11.8 C11.1 11.5 10.5 11.2 10.5 10.4 C10.5 9.6 11.2 9.1 12.1 9.1 C12.9 9.1 13.4 9.3 13.8 9.7" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_MAT_PYTHON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M9 2.2 C6.4 2.2 6.6 3.5 6.6 3.5 L6.6 5.2 L10.2 5.2 L10.2 5.9 L5.2 5.9 C5.2 5.9 2.5 5.6 2.5 9 C2.5 12.4 4.8 12.1 4.8 12.1 L6.2 12.1 L6.2 10.4 C6.2 10.4 6.1 8.4 8.2 8.4 L11.4 8.4 C11.4 8.4 12.8 8.4 12.8 7 L12.8 4 C12.8 4 13 2.2 9 2.2 Z" fill="#3776AB"/>
+  <path d="M9 15.8 C11.6 15.8 11.4 14.5 11.4 14.5 L11.4 12.8 L7.8 12.8 L7.8 12.1 L12.8 12.1 C12.8 12.1 15.5 12.4 15.5 9 C15.5 5.6 13.2 5.9 13.2 5.9 L11.8 5.9 L11.8 7.6 C11.8 7.6 11.9 9.6 9.8 9.6 L6.6 9.6 C6.6 9.6 5.2 9.6 5.2 11 L5.2 14 C5.2 14 5 15.8 9 15.8 Z" fill="#FFD43B"/>
+</svg>"##;
+
+pub const ICON_MAT_JSON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M6.2 3.2 C4.8 3.2 4.5 4 4.5 5.2 L4.5 7.2 C4.5 8.2 3.8 8.8 3 9 C3.8 9.2 4.5 9.8 4.5 10.8 L4.5 12.8 C4.5 14 4.8 14.8 6.2 14.8" fill="none" stroke="#FBC02D" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M11.8 3.2 C13.2 3.2 13.5 4 13.5 5.2 L13.5 7.2 C13.5 8.2 14.2 8.8 15 9 C14.2 9.2 13.5 9.8 13.5 10.8 L13.5 12.8 C13.5 14 13.2 14.8 11.8 14.8" fill="none" stroke="#FBC02D" stroke-width="1.6" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_MAT_YAML_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <circle cx="4.2" cy="5" r="1.2" fill="#CB171E"/>
+  <line x1="7" y1="5" x2="15" y2="5" stroke="#E57373" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="4.2" cy="9" r="1.2" fill="#CB171E"/>
+  <line x1="7" y1="9" x2="13.5" y2="9" stroke="#E57373" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="4.2" cy="13" r="1.2" fill="#CB171E"/>
+  <line x1="7" y1="13" x2="15" y2="13" stroke="#E57373" stroke-width="1.6" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_MAT_TOML_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M5 3.5 L3 3.5 L3 14.5 L5 14.5 M13 3.5 L15 3.5 L15 14.5 L13 14.5" fill="none" stroke="#90A4AE" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M6.5 6.5 L11.5 6.5 M9 6.5 L9 12.5" fill="none" stroke="#4FC3F7" stroke-width="1.7" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_MAT_HTML_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M6.2 5.2 L2.5 9 L6.2 12.8 M11.8 5.2 L15.5 9 L11.8 12.8 M10 4 L8 14" fill="none" stroke="#E44D26" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_MAT_CSS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M7 3.5 L5.5 14.5 M12.5 3.5 L11 14.5 M3.5 7 L14.5 7 M3 11 L14 11" fill="none" stroke="#42A5F5" stroke-width="1.6" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_MAT_GIT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M9 1.8 L16.2 9 L9 16.2 L1.8 9 Z" fill="#F05032"/>
+  <circle cx="9" cy="6.2" r="1.3" fill="#FFF"/>
+  <circle cx="9" cy="11.8" r="1.3" fill="#FFF"/>
+  <circle cx="11.8" cy="9" r="1.3" fill="#FFF"/>
+  <line x1="9" y1="7.2" x2="9" y2="10.8" stroke="#FFF" stroke-width="1.3"/>
+  <path d="M9 7.8 C10.4 7.8 11.2 8.2 11.2 8.6" fill="none" stroke="#FFF" stroke-width="1.2"/>
+</svg>"##;
+
+pub const ICON_MAT_SHELL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <rect x="2" y="3" width="14" height="12" rx="2.2" fill="#263238" stroke="#4DB6AC" stroke-width="1.3"/>
+  <path d="M5 7 L8 9.2 L5 11.4 M9.2 11.4 L13 11.4" fill="none" stroke="#80CBC4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_MAT_IMAGE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <rect x="2.2" y="3" width="13.6" height="12" rx="2" fill="none" stroke="#26A69A" stroke-width="1.4"/>
+  <circle cx="6.2" cy="6.8" r="1.3" fill="#26A69A"/>
+  <path d="M3.5 13 L7.5 9 L10.2 11.5 L12.5 9.2 L14.8 13 Z" fill="#26A69A"/>
+</svg>"##;
+
 /// Generates a crisp 64x64 anti-aliased RGBA window/taskbar icon for Ncode.
 pub fn ncode_window_icon() -> Option<iced::window::Icon> {
     const SIZE: usize = 64;

@@ -17,7 +17,9 @@ const XCODE_BLUE: Color = Color::from_rgb(10.0 / 255.0, 108.0 / 255.0, 232.0 / 2
 pub fn view(state: &State) -> Element<'_, Message> {
     let is_busy = matches!(
         state.clone_form.status,
-        CloneStatus::Verifying { .. } | CloneStatus::Cloning { .. }
+        CloneStatus::Verifying { .. }
+            | CloneStatus::PickingFolder
+            | CloneStatus::Cloning { .. }
     );
 
     // Top bar: Search / Repository URL pill + Window controls

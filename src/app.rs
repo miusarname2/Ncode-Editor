@@ -601,6 +601,7 @@ pub struct RecentEntry {
 pub enum CloneStatus {
     Idle,
     Verifying { repo_name: String, phase: f32 },
+    PickingFolder,
     Cloning { repo_name: String, percent: f32, stage: String },
     Completed,
     Failed(String),
@@ -905,13 +906,17 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             };
         }
         Message::CloneVerifyTick => {
-            if let CloneStatus::Verifying { repo_name, phase } = &mut state.clone_form.status {
+            let should_open_picker = if let CloneStatus::Verifying { phase, .. } = &mut state.clone_form.status {
                 *phase += 1.6;
-                if *phase >= 100.0 {
-                    let start = Some(state.clone_form.parent_dir.clone());
-                    let _ = repo_name;
-                    return Task::perform(dialogs::pick_folder(start), Message::CloneVerifyFolderPicked);
-                }
+                *phase >= 100.0
+            } else {
+                false
+            };
+
+            if should_open_picker {
+                state.clone_form.status = CloneStatus::PickingFolder;
+                let start = Some(state.clone_form.parent_dir.clone());
+                return Task::perform(dialogs::pick_folder(start), Message::CloneVerifyFolderPicked);
             }
         }
         Message::CloneVerifyFolderPicked(Some(folder)) => {

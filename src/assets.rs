@@ -141,3 +141,4 @@ pub const ICON_SETTINGS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg
 </svg>"##;
 
 
+

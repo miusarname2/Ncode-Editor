@@ -3,7 +3,7 @@
 //! - Left Navigator sidebar (Project root and files).
 //! - Center:
 //!     * If project root is clicked -> Project Settings (General tab, Supported Destinations, Minimum Deployments, Identity, etc.)
-//!     * If code file (ContentView.swift, etc.) is clicked -> Code Editor with syntax highlighting (syntect/Swift) + Live iPhone 15 Pro simulator preview.
+//!     * If code file (ContentView.swift, etc.) is clicked -> Professional Code Editor with gutter, line numbers, active cursor indicator, syntax highlighting + Live iPhone 15 Pro simulator preview.
 
 use crate::app::{IdeItem, IdeTab, Message, State};
 use crate::assets;
@@ -20,6 +20,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 const TOP_BAR_BG: Color = Color::from_rgb(37.0 / 255.0, 37.0 / 255.0, 38.0 / 255.0);
 const SIDEBAR_BG: Color = Color::from_rgb(30.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0);
 const EDITOR_BG: Color = Color::from_rgb(26.0 / 255.0, 26.0 / 255.0, 28.0 / 255.0);
+const GUTTER_BG: Color = Color::from_rgb(31.0 / 255.0, 31.0 / 255.0, 34.0 / 255.0);
 const CANVAS_BG: Color = Color::from_rgb(52.0 / 255.0, 55.0 / 255.0, 60.0 / 255.0);
 const STATUS_PILL_BG: Color = Color::from_rgb(48.0 / 255.0, 48.0 / 255.0, 50.0 / 255.0);
 const SETTINGS_BG: Color = Color::from_rgb(28.0 / 255.0, 28.0 / 255.0, 30.0 / 255.0);
@@ -282,7 +283,6 @@ fn native_close_btn<'a>(on_press: Message) -> Element<'a, Message> {
     .on_press(on_press)
     .into()
 }
-
 
 fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     let sidebar_title = row![
@@ -666,6 +666,11 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         _ => "Plain Text",
     };
 
+    let cursor = state.ide.editor_content.cursor();
+    let current_line_idx = cursor.position.line;
+    let current_col_idx = cursor.position.column;
+    let total_lines = state.ide.editor_content.line_count().max(1);
+
     // Breadcrumbs bar: Ncode > Project > File > Language Badge
     let breadcrumb_bar = row![
         text(format!("{} › {} › {}", state.ide.project_name, state.ide.project_name, current_file_name))
@@ -699,7 +704,35 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         _ => "txt",
     };
 
-    // Text editor with active syntax highlighting per file language
+    // Professional Code Editor Gutter (Xcode-like Line Numbers)
+    let mut gutter_column = column![].spacing(0);
+    for idx in 0..total_lines {
+        let is_current = idx == current_line_idx;
+        let line_num = text(format!("{:>3}", idx + 1))
+            .size(12)
+            .font(Font::MONOSPACE)
+            .color(if is_current {
+                theme::TEXT_PRIMARY
+            } else {
+                Color::from_rgb(95.0 / 255.0, 95.0 / 255.0, 105.0 / 255.0)
+            });
+
+        gutter_column = gutter_column.push(line_num);
+    }
+
+    let gutter_container = container(gutter_column)
+        .padding(padding::top(12).bottom(12).left(10).right(8))
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(GUTTER_BG)),
+            border: Border {
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.05),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+
+    // Native text_editor with active syntax highlighting (syntect)
     let editor_widget = text_editor(&state.ide.editor_content)
         .font(Font::MONOSPACE)
         .size(13)
@@ -708,8 +741,10 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         .style(theme::ide_editor_style)
         .on_action(Message::IdeEditorAction);
 
+    let editor_area = row![gutter_container, editor_widget].height(Length::Fill);
+
     let editor_column = container(
-        column![breadcrumb_bar, editor_widget].height(Length::Fill),
+        column![breadcrumb_bar, editor_area].height(Length::Fill),
     )
     .width(Length::FillPortion(54))
     .height(Length::Fill)
@@ -718,7 +753,7 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         ..container::Style::default()
     });
 
-    let canvas_preview = view_canvas_simulator(state);
+    let canvas_preview = view_canvas_simulator(state, current_line_idx + 1, current_col_idx + 1);
 
     row![editor_column, canvas_preview]
         .height(Length::Fill)
@@ -726,7 +761,7 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         .into()
 }
 
-fn view_canvas_simulator(_state: &State) -> Element<'_, Message> {
+fn view_canvas_simulator(_state: &State, line: usize, col: usize) -> Element<'_, Message> {
     let canvas_top_bar = row![
         text("📌 ContentView").size(11.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
         space().width(Length::Fill),
@@ -789,7 +824,7 @@ fn view_canvas_simulator(_state: &State) -> Element<'_, Message> {
     let bottom_controls = row![
         text("▶ Live").size(11).color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
         space().width(Length::Fill),
-        text("Line: 1 Col: 1").size(10.5).color(theme::TEXT_MUTED),
+        text(format!("Line: {} Col: {}", line, col)).size(10.5).color(theme::TEXT_MUTED),
     ]
     .padding(padding::left(12).right(12).top(4).bottom(6));
 

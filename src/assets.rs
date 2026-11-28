@@ -140,5 +140,85 @@ pub const ICON_SETTINGS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg
   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>"##;
 
+// Xcode Toolbar & Navigator Icons
+pub const ICON_SIDEBAR_TOGGLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 16">
+  <rect x="1.5" y="1.5" width="17" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <line x1="6.5" y1="1.5" x2="6.5" y2="14.5" stroke="currentColor" stroke-width="1.4"/>
+  <line x1="3.5" y1="5" x2="5" y2="5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="3.5" y1="7.5" x2="5" y2="7.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="3.5" y1="10" x2="5" y2="10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_BRANCH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <circle cx="4.5" cy="3.5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <circle cx="4.5" cy="12.5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <circle cx="11.5" cy="6" r="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  <line x1="4.5" y1="5.3" x2="4.5" y2="10.7" stroke="currentColor" stroke-width="1.4"/>
+  <path d="M4.5 10 C4.5 8, 11.5 9, 11.5 7.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+</svg>"##;
+
+pub const ICON_IPHONE_BLUE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 20">
+  <rect x="2.5" y="1.5" width="9" height="17" rx="2" fill="#2E9BFF" stroke="#5BB5FF" stroke-width="1"/>
+  <rect x="4" y="3.5" width="6" height="12" rx="0.8" fill="#1860B8"/>
+  <line x1="5.5" y1="2.5" x2="8.5" y2="2.5" stroke="#0F2A4D" stroke-width="1" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_FOLDER_BLUE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 16">
+  <path d="M1.5 3.5 C1.5 2.4 2.4 1.5 3.5 1.5 L7 1.5 L8.6 3.2 L14.5 3.2 C15.6 3.2 16.5 4.1 16.5 5.2 L16.5 12.5 C16.5 13.6 15.6 14.5 14.5 14.5 L3.5 14.5 C2.4 14.5 1.5 13.6 1.5 12.5 Z" fill="#2894F4"/>
+  <path d="M1.5 5.2 L16.5 5.2 L16.5 12.5 C16.5 13.6 15.6 14.5 14.5 14.5 L3.5 14.5 C2.4 14.5 1.5 13.6 1.5 12.5 Z" fill="#42A5F5"/>
+</svg>"##;
+
+pub const ICON_SWIFT_BIRD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M14.8 11.4 C15.4 10.1 15.6 8.3 14.8 6.4 C14.1 4.8 12.8 3.6 11.4 2.8 C12.4 4.3 12.8 6.2 12.1 7.8 C10.4 6.4 8.2 4.7 6.3 2.9 C7.2 4.8 8.7 6.6 10.1 7.9 C7.9 6.8 5.5 5.2 3.8 3.4 C4.7 5.5 6.8 7.8 9.2 9.4 C6.9 9.7 4.7 9.1 2.9 7.8 C4.1 10.2 6.8 12.4 10.1 12.6 C11.5 12.7 12.8 12.4 13.8 11.9 C14.5 12.3 15.3 13 15.8 13.8 C16.1 12.8 15.6 11.9 14.8 11.4 Z" fill="#F46A34"/>
+</svg>"##;
+
+pub const ICON_XCASSETS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <rect x="2" y="4" width="11" height="10" rx="1.8" fill="#1F7AD8" stroke="#5EB0FF" stroke-width="1"/>
+  <rect x="5" y="2.5" width="11" height="10" rx="1.8" fill="#2A8DF2" stroke="#85C7FF" stroke-width="1"/>
+  <circle cx="8.5" cy="6" r="1.2" fill="#FFF"/>
+  <path d="M6.2 11 L9 7.8 L11.2 10 L12.8 8.5 L14.8 11 Z" fill="#D5ECFF"/>
+</svg>"##;
+
+pub const ICON_MARKDOWN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M2.5 4 C2.5 3.2 3.2 2.5 4 2.5 L8.5 2.5 L9 3.5 L14 3.5 C14.8 3.5 15.5 4.2 15.5 5 L15.5 13.5 C15.5 14.3 14.8 15 14 15 L4 15 C3.2 15 2.5 14.3 2.5 13.5 Z" fill="none" stroke="#64B5F6" stroke-width="1.3"/>
+  <line x1="9" y1="3.5" x2="9" y2="15" stroke="#64B5F6" stroke-width="1.2"/>
+</svg>"##;
+
+pub const ICON_GENERIC_DOC_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">
+  <path d="M4 2.5 L10.5 2.5 L14 6 L14 15.5 L4 15.5 Z" fill="none" stroke="#9AA3B2" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M10.5 2.5 L10.5 6 L14 6" fill="none" stroke="#9AA3B2" stroke-width="1.2" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_NAV_FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path d="M1.5 3.5 C1.5 2.7 2.2 2 3 2 L6 2 L7.5 3.5 L13 3.5 C13.8 3.5 14.5 4.2 14.5 5 L14.5 12 C14.5 12.8 13.8 13.5 13 13.5 L3 13.5 C2.2 13.5 1.5 12.8 1.5 12 Z" fill="currentColor"/>
+</svg>"##;
+
+pub const ICON_NAV_SEARCH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <circle cx="6.8" cy="6.8" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <line x1="10" y1="10" x2="14" y2="14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_NAV_ISSUE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path d="M8 2 L14.5 13.5 L1.5 13.5 Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+  <line x1="8" y1="6.2" x2="8" y2="9.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+  <circle cx="8" cy="11.6" r="0.8" fill="currentColor"/>
+</svg>"##;
+
+pub const ICON_NAV_TEST_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <polygon points="8,1.5 14.5,8 8,14.5 1.5,8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M5.5 8 L7.3 9.8 L10.8 6.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_NAV_BOOKMARK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path d="M4 2.5 L12 2.5 L12 13.5 L8 10.5 L4 13.5 Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_NAV_REPORT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <rect x="2.5" y="2" width="11" height="12" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <line x1="5" y1="5.5" x2="11" y2="5.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+  <line x1="5" y1="8.2" x2="11" y2="8.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+  <line x1="5" y1="10.9" x2="9" y2="10.9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+</svg>"##;
+
 
 

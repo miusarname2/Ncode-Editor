@@ -21,7 +21,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         .size(34)
         .color(theme::TEXT_PRIMARY);
 
-    let version = text("Version 13.3.1 (13E500a)")
+    let version = text("Version 0.0.1b")
         .size(13)
         .color(theme::TEXT_MUTED);
 

@@ -5,7 +5,7 @@
 //!     * If project root is clicked -> Project Settings (General tab, Supported Destinations, Minimum Deployments, Identity, etc.)
 //!     * If code file (ContentView.swift, etc.) is clicked -> Professional Code Editor with gutter, line numbers, active cursor indicator, syntax highlighting + Live iPhone 15 Pro simulator preview.
 
-use crate::app::{IdeItem, IdeTab, Message, State};
+use crate::app::{FileNode, IdeItem, IdeTab, Message, State};
 use crate::assets;
 use crate::theme;
 use iced::border;
@@ -16,31 +16,33 @@ use iced::widget::{
     text, text_editor, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
+use std::path::PathBuf;
 
-const TOP_BAR_BG: Color = Color::from_rgb(37.0 / 255.0, 37.0 / 255.0, 38.0 / 255.0);
-const SIDEBAR_BG: Color = Color::from_rgb(30.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0);
+const TOP_BAR_BG: Color = Color::from_rgba(34.0 / 255.0, 36.0 / 255.0, 40.0 / 255.0, 0.94);
+const SIDEBAR_TRANSLUCENT_BG: Color = Color::from_rgba(22.0 / 255.0, 26.0 / 255.0, 36.0 / 255.0, 0.78);
 const EDITOR_BG: Color = Color::from_rgb(26.0 / 255.0, 26.0 / 255.0, 28.0 / 255.0);
 const GUTTER_BG: Color = Color::from_rgb(31.0 / 255.0, 31.0 / 255.0, 34.0 / 255.0);
 const CANVAS_BG: Color = Color::from_rgb(52.0 / 255.0, 55.0 / 255.0, 60.0 / 255.0);
-const STATUS_PILL_BG: Color = Color::from_rgb(48.0 / 255.0, 48.0 / 255.0, 50.0 / 255.0);
+const STATUS_PILL_BG: Color = Color::from_rgba(52.0 / 255.0, 54.0 / 255.0, 60.0 / 255.0, 0.9);
 const SETTINGS_BG: Color = Color::from_rgb(28.0 / 255.0, 28.0 / 255.0, 30.0 / 255.0);
+const XCODE_BLUE_SELECT: Color = Color::from_rgb(10.0 / 255.0, 108.0 / 255.0, 232.0 / 255.0);
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let top_toolbar = view_top_toolbar(state);
-    let main_workspace = row![
-        view_navigator_sidebar(state),
-        view_center_content(state),
-    ]
-    .height(Length::Fill)
-    .width(Length::Fill);
 
-    let content = column![top_toolbar, main_workspace].height(Length::Fill);
+    let mut workspace_row = row![].height(Length::Fill).width(Length::Fill);
+    if state.ide.sidebar_visible {
+        workspace_row = workspace_row.push(view_navigator_sidebar(state));
+    }
+    workspace_row = workspace_row.push(view_center_content(state));
+
+    let content = column![top_toolbar, workspace_row].height(Length::Fill);
 
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_theme| container::Style {
-            background: Some(Background::Color(EDITOR_BG)),
+            background: None,
             border: Border {
                 radius: border::radius(theme::WINDOW_RADIUS),
                 width: 1.0,
@@ -52,38 +54,119 @@ pub fn view(state: &State) -> Element<'_, Message> {
 }
 
 fn view_top_toolbar(state: &State) -> Element<'_, Message> {
-    // Left controls: Back to Welcome, Run button, Scheme/Device selector
-    let back_btn = button(
-        row![
-            text("❮").size(11).color(theme::TEXT_MUTED),
-            text("Welcome").size(11.5).color(theme::TEXT_MUTED),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
+    // 1. Sidebar toggle + Back + Stop/Run
+    let sidebar_toggle_btn = button(
+        center(
+            svg(svg::Handle::from_memory(assets::ICON_SIDEBAR_TOGGLE_SVG))
+                .width(16)
+                .height(14)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(if state.ide.sidebar_visible {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_MUTED
+                    }),
+                }),
+        )
+        .width(26)
+        .height(22),
     )
-    .padding([3, 8])
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeToggleSidebar);
+
+    let back_btn = button(
+        center(text("❮").size(11).color(theme::TEXT_MUTED))
+            .width(20)
+            .height(22),
+    )
+    .padding(0)
     .style(theme::action_row_style)
     .on_press(Message::IdeBackToWelcome);
 
-    let run_btn = button(center(text("▶").size(12).color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0))).width(22).height(22))
-        .padding(0)
-        .style(theme::action_row_style)
-        .on_press(Message::IdeRunProject);
+    let stop_btn = button(
+        center(
+            text("◼")
+                .size(10)
+                .color(if state.ide.is_running {
+                    Color::from_rgb(235.0 / 255.0, 87.0 / 255.0, 87.0 / 255.0)
+                } else {
+                    Color::from_rgb(130.0 / 255.0, 134.0 / 255.0, 142.0 / 255.0)
+                }),
+        )
+        .width(22)
+        .height(22),
+    )
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeStopProject);
 
-    let stop_btn = button(center(text("◼").size(10).color(theme::TEXT_MUTED)).width(22).height(22))
-        .padding(0)
-        .style(theme::action_row_style)
-        .on_press(Message::IdeStopProject);
+    let run_btn = button(
+        center(
+            text("▶")
+                .size(12)
+                .color(if state.ide.is_running {
+                    Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)
+                } else {
+                    Color::from_rgb(175.0 / 255.0, 180.0 / 255.0, 190.0 / 255.0)
+                }),
+        )
+        .width(22)
+        .height(22),
+    )
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeRunProject);
 
-    let scheme_selector = container(
+    let left_controls = row![sidebar_toggle_btn, back_btn, stop_btn, run_btn]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+    // Subtle vertical divider between sidebar zone and scheme/status zone
+    let divider = container(space().width(1).height(20)).style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
+        ..container::Style::default()
+    });
+
+    // 2. Git branch + Project Name block
+    let branch_block = row![
+        svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
+            .width(13)
+            .height(13)
+            .style(|_theme, _status| svg::Style {
+                color: Some(theme::TEXT_MUTED),
+            }),
+        column![
+            text(&state.ide.project_name)
+                .size(11.5)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_PRIMARY),
+            text(&state.ide.git_branch)
+                .size(10)
+                .color(theme::TEXT_MUTED),
+        ]
+        .spacing(0),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center);
+
+    // 3. Scheme & Destination Selector Pill
+    let scheme_pill = container(
         row![
-            svg(svg::Handle::from_memory(assets::ICON_OPEN_PROJECT_SVG)).width(14).height(14),
+            svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG))
+                .width(13)
+                .height(13),
             text(&state.ide.project_name)
                 .size(11.5)
                 .font(theme::semibold_font())
                 .color(theme::TEXT_PRIMARY),
             text("›").size(11).color(theme::TEXT_MUTED),
-            text("iPhone 15 Pro").size(11.5).color(theme::TEXT_MUTED),
+            svg(svg::Handle::from_memory(assets::ICON_IPHONE_BLUE_SVG))
+                .width(10)
+                .height(14),
+            text("iPhone 15 Pro")
+                .size(11.5)
+                .color(theme::TEXT_PRIMARY),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -92,44 +175,83 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .style(|_theme| container::Style {
         background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
         border: Border {
-            radius: 5.0.into(),
+            radius: 6.0.into(),
             width: 1.0,
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
         },
         ..container::Style::default()
     });
 
-    let left_group = row![back_btn, run_btn, stop_btn, scheme_selector]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    // 4. Center-right Status / Indexing Pill
+    let status_badge = container(
+        center(
+            text(if state.ide.is_running { "▶" } else { "2" })
+                .size(9.5)
+                .font(theme::semibold_font())
+                .color(Color::WHITE),
+        )
+        .width(16)
+        .height(16),
+    )
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(if state.ide.is_running {
+            Color::from_rgb(52.0 / 255.0, 199.0 / 255.0, 89.0 / 255.0)
+        } else {
+            theme::ACCENT_BLUE
+        })),
+        border: border::rounded(8),
+        ..container::Style::default()
+    });
 
-    // Center pill: Status report
-    let center_status = container(
+    let status_pill = container(
         row![
-            text("✓")
+            text(format!("{} | {}", state.ide.project_name, state.ide.build_status))
                 .size(11)
-                .color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
-            text(format!("{}: Ready | Build Succeeded", state.ide.project_name))
-                .size(11.5)
-                .color(theme::TEXT_MUTED),
+                .font(theme::semibold_font())
+                .color(theme::TEXT_PRIMARY),
+            status_badge,
         ]
-        .spacing(6)
+        .spacing(8)
         .align_y(Alignment::Center),
     )
-    .padding([3, 14])
+    .padding([3, 10])
     .style(|_theme| container::Style {
         background: Some(Background::Color(STATUS_PILL_BG)),
         border: Border {
-            radius: 12.0.into(),
+            radius: 6.0.into(),
             width: 1.0,
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.09),
         },
         ..container::Style::default()
     });
 
-    // Right group: Standard clean window options (⚙ Settings, − Minimize, 🗖/🗗 Maximize/Restore, ✕ Close)
+    let add_btn = button(
+        center(text("+").size(15).color(theme::TEXT_MUTED))
+            .width(22)
+            .height(22),
+    )
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeRefreshTree);
+
+    // Xcode Toolbar occupies left to ~3/4 width, leaving right corner for native caption buttons
+    let xcode_toolbar_section = row![
+        left_controls,
+        divider,
+        branch_block,
+        space().width(8),
+        scheme_pill,
+        space().width(Length::Fill),
+        status_pill,
+        add_btn,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Length::FillPortion(3));
+
+    // Right group: Untouched standard clean window options (⚙ Settings, − Minimize, 🗗 Maximize/Restore, ✕ Close)
     let right_window_controls = row![
-        settings_icon_btn(Message::IdeSelectItem(IdeItem::ProjectRoot)),
+        settings_icon_btn(Message::IdeSelectProjectRoot),
         native_caption_btn(CaptionAction::Minimize, Message::MinimizeWindow),
         native_caption_btn(CaptionAction::MaximizeRestore, Message::MaximizeWindow),
         native_close_btn(Message::CloseWindow),
@@ -139,14 +261,12 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
 
     container(
         row![
-            left_group,
-            space().width(Length::Fill),
-            center_status,
-            space().width(Length::Fill),
+            xcode_toolbar_section,
+            space().width(Length::FillPortion(1)),
             right_window_controls,
         ]
         .align_y(Alignment::Center)
-        .padding(padding::left(10).right(12).top(6).bottom(6)),
+        .padding(padding::left(10).right(12).top(5).bottom(5)),
     )
     .width(Length::Fill)
     .style(|_theme| container::Style {
@@ -154,7 +274,7 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         border: Border {
             radius: border::top(theme::WINDOW_RADIUS),
             width: 1.0,
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
         },
         ..container::Style::default()
     })
@@ -285,168 +405,263 @@ fn native_close_btn<'a>(on_press: Message) -> Element<'a, Message> {
 }
 
 fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
-    let sidebar_title = row![
-        text("NAVIGATOR")
-            .size(10.5)
-            .font(theme::semibold_font())
-            .color(theme::TEXT_MUTED),
-        space().width(Length::Fill),
-        text("⌥ ⌘ 1").size(10).color(theme::TEXT_MUTED),
-    ]
-    .padding(padding::left(12).right(12).top(10).bottom(6));
+    // 1. Xcode Top Navigator Tab Bar (Folder, Bookmark, Search, Issue, Test, Report)
+    let nav_icons: [(&[u8], usize); 6] = [
+        (assets::ICON_NAV_FOLDER_SVG, 0),
+        (assets::ICON_NAV_BOOKMARK_SVG, 1),
+        (assets::ICON_NAV_SEARCH_SVG, 2),
+        (assets::ICON_NAV_ISSUE_SVG, 3),
+        (assets::ICON_NAV_TEST_SVG, 4),
+        (assets::ICON_NAV_REPORT_SVG, 5),
+    ];
 
-    let is_root_selected = state.ide.selected_item == IdeItem::ProjectRoot;
-    let is_file_selected = state.ide.selected_item == IdeItem::ContentViewSwift;
-    let is_app_selected = state.ide.selected_item == IdeItem::AppSwift;
-    let is_item_selected = state.ide.selected_item == IdeItem::ItemSwift;
+    let mut nav_tab_row = row![].spacing(2).align_y(Alignment::Center);
+    for (icon_bytes, idx) in nav_icons {
+        let is_active = state.ide.active_navigator_tab == idx;
+        let btn = button(
+            center(
+                svg(svg::Handle::from_memory(icon_bytes))
+                    .width(13)
+                    .height(13)
+                    .style(move |_theme, _status| svg::Style {
+                        color: Some(if is_active {
+                            theme::ACCENT_BLUE
+                        } else {
+                            theme::TEXT_MUTED
+                        }),
+                    }),
+            )
+            .width(30)
+            .height(24),
+        )
+        .padding(0)
+        .style(move |_theme, status| {
+            let bg = match status {
+                button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
+                _ => None,
+            };
+            button::Style {
+                background: bg,
+                border: border::rounded(4),
+                ..button::Style::default()
+            }
+        })
+        .on_press(Message::IdeNavigatorTab(idx));
+        nav_tab_row = nav_tab_row.push(btn);
+    }
 
+    let nav_header = container(center(nav_tab_row).width(Length::Fill))
+        .padding(padding::top(4).bottom(4).left(6).right(6))
+        .style(|_theme| container::Style {
+            border: Border {
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+
+    // 2. Project Root Header Item
+    let is_root_selected = state.ide.show_project_settings;
     let root_item = button(
         row![
-            text("⌵").size(11).color(theme::TEXT_MUTED),
-            svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG)).width(15).height(15),
+            text("⌵").size(10).color(theme::TEXT_MUTED),
+            svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG))
+                .width(15)
+                .height(15),
             text(&state.ide.project_name)
                 .size(12.5)
                 .font(theme::semibold_font())
                 .color(if is_root_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
         ]
-        .spacing(7)
+        .spacing(6)
         .align_y(Alignment::Center)
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding([5, 8])
+    .padding([4, 8])
     .style(move |_theme, status| sidebar_item_style(is_root_selected, status))
-    .on_press(Message::IdeSelectItem(IdeItem::ProjectRoot));
+    .on_press(Message::IdeSelectProjectRoot);
 
-    let folder_item = row![
-        space().width(12),
-        text("⌵").size(11).color(theme::TEXT_MUTED),
-        svg(svg::Handle::from_memory(assets::ICON_OPEN_PROJECT_SVG)).width(15).height(15),
-        text(&state.ide.project_name).size(12).color(theme::TEXT_MUTED),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .padding([4, 8]);
+    // 3. Real Filesystem Tree (or Fallback if no path on disk)
+    let mut file_tree_col = column![root_item].spacing(1).padding(padding::left(6).right(6).top(4));
+    let filter_query = state.ide.sidebar_filter.trim();
 
-    let app_item = button(
-        row![
-            space().width(24),
-            svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG)).width(15).height(15),
-            text(format!("{}App.swift", state.ide.project_name))
-                .size(12)
-                .color(if is_app_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([4, 8])
-    .style(move |_theme, status| sidebar_item_style(is_app_selected, status))
-    .on_press(Message::IdeSelectItem(IdeItem::AppSwift));
-
-    let content_view_item = button(
-        row![
-            space().width(24),
-            svg(svg::Handle::from_memory(assets::ICON_FILE_SVG)).width(15).height(15),
-            text("ContentView.swift")
-                .size(12)
-                .color(if is_file_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([4, 8])
-    .style(move |_theme, status| sidebar_item_style(is_file_selected, status))
-    .on_press(Message::IdeSelectItem(IdeItem::ContentViewSwift));
-
-    let item_swift_item = if state.ide.has_item_swift {
-        let btn = button(
-            row![
-                space().width(24),
-                svg(svg::Handle::from_memory(assets::ICON_FILE_SVG)).width(15).height(15),
-                text("Item.swift")
-                    .size(12)
-                    .color(if is_item_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
-            ]
-            .spacing(7)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([4, 8])
-        .style(move |_theme, status| sidebar_item_style(is_item_selected, status))
-        .on_press(Message::IdeSelectItem(IdeItem::ItemSwift));
-
-        Some(btn)
+    if !state.ide.file_tree.is_empty() {
+        let mut nodes_added = 0usize;
+        for node in &state.ide.file_tree {
+            if node.matches_filter(filter_query) {
+                file_tree_col = push_file_node(
+                    file_tree_col,
+                    node,
+                    1,
+                    filter_query,
+                    state.ide.selected_path.as_ref(),
+                    state.ide.show_project_settings,
+                );
+                nodes_added += 1;
+            }
+        }
+        if nodes_added == 0 && !filter_query.is_empty() {
+            file_tree_col = file_tree_col.push(
+                container(
+                    text(format!("No matches for \"{}\"", filter_query))
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                )
+                .padding([12, 10]),
+            );
+        }
     } else {
-        None
-    };
-
-    let assets_item = row![
-        space().width(24),
-        svg(svg::Handle::from_memory(assets::TEMPLATE_STICKER_SVG)).width(15).height(15),
-        text("Assets.xcassets").size(12).color(theme::TEXT_MUTED),
-    ]
-    .spacing(7)
-    .align_y(Alignment::Center)
-    .padding([4, 8]);
-
-    let tests_folder = row![
-        space().width(12),
-        text("⌵").size(11).color(theme::TEXT_MUTED),
-        svg(svg::Handle::from_memory(assets::ICON_OPEN_PROJECT_SVG)).width(15).height(15),
-        text(format!("{}Tests", state.ide.project_name)).size(12).color(theme::TEXT_MUTED),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .padding([4, 8]);
-
-    let mut file_tree = column![
-        root_item,
-        folder_item,
-        app_item,
-        content_view_item,
-    ];
-
-    if let Some(item_btn) = item_swift_item {
-        file_tree = file_tree.push(item_btn);
+        // Fallback demo items when opened without a real disk folder
+        let q = filter_query.to_lowercase();
+        let app_name = format!("{}App.swift", state.ide.project_name);
+        if q.is_empty() || app_name.to_lowercase().contains(&q) {
+            let is_app_selected = !is_root_selected && state.ide.selected_item == IdeItem::AppSwift;
+            file_tree_col = file_tree_col.push(
+                button(
+                    row![
+                        space().width(14),
+                        svg(svg::Handle::from_memory(assets::ICON_SWIFT_BIRD_SVG)).width(15).height(15),
+                        text(app_name).size(12).color(if is_app_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| sidebar_item_style(is_app_selected, status))
+                .on_press(Message::IdeSelectItem(IdeItem::AppSwift)),
+            );
+        }
+        if q.is_empty() || "contentview.swift".contains(&q) {
+            let is_cv_selected = !is_root_selected && state.ide.selected_item == IdeItem::ContentViewSwift;
+            file_tree_col = file_tree_col.push(
+                button(
+                    row![
+                        space().width(14),
+                        svg(svg::Handle::from_memory(assets::ICON_SWIFT_BIRD_SVG)).width(15).height(15),
+                        text("ContentView.swift").size(12).color(if is_cv_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| sidebar_item_style(is_cv_selected, status))
+                .on_press(Message::IdeSelectItem(IdeItem::ContentViewSwift)),
+            );
+        }
+        if state.ide.has_item_swift && (q.is_empty() || "item.swift".contains(&q)) {
+            let is_item_selected = !is_root_selected && state.ide.selected_item == IdeItem::ItemSwift;
+            file_tree_col = file_tree_col.push(
+                button(
+                    row![
+                        space().width(14),
+                        svg(svg::Handle::from_memory(assets::ICON_SWIFT_BIRD_SVG)).width(15).height(15),
+                        text("Item.swift").size(12).color(if is_item_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| sidebar_item_style(is_item_selected, status))
+                .on_press(Message::IdeSelectItem(IdeItem::ItemSwift)),
+            );
+        }
     }
 
-    file_tree = file_tree
-        .push(assets_item)
-        .push(tests_folder)
-        .spacing(2)
-        .padding(padding::left(6).right(6));
+    // 4. Bottom Filter Bar (+, Search Filter pill, Clear button)
+    let refresh_btn = button(
+        center(text("+").size(14).color(theme::TEXT_MUTED))
+            .width(20)
+            .height(22),
+    )
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeRefreshTree);
 
-    let filter_bar = row![
-        text("+").size(14).color(theme::TEXT_MUTED),
-        space().width(6),
-        text_input("Filter", "")
-            .size(11)
-            .padding([2, 6])
-            .style(theme::input_style),
+    let filter_input = text_input("Filter", &state.ide.sidebar_filter)
+        .size(11.5)
+        .padding([3, 6])
+        .style(|_theme, _status| text_input::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            icon: theme::TEXT_MUTED,
+            placeholder: Color::from_rgb(120.0 / 255.0, 125.0 / 255.0, 138.0 / 255.0),
+            value: theme::TEXT_PRIMARY,
+            selection: theme::ACCENT_BLUE,
+        })
+        .on_input(Message::IdeFilterChanged);
+
+    let mut filter_pill_row = row![
+        svg(svg::Handle::from_memory(assets::ICON_NAV_SEARCH_SVG))
+            .width(11)
+            .height(11)
+            .style(|_theme, _status| svg::Style {
+                color: Some(theme::TEXT_MUTED),
+            }),
+        filter_input,
     ]
-    .align_y(Alignment::Center)
-    .padding([8, 10]);
+    .spacing(5)
+    .align_y(Alignment::Center);
+
+    if !state.ide.sidebar_filter.is_empty() {
+        filter_pill_row = filter_pill_row.push(
+            button(text("✕").size(10).color(theme::TEXT_MUTED))
+                .padding([1, 4])
+                .style(theme::action_row_style)
+                .on_press(Message::IdeFilterChanged(String::new())),
+        );
+    }
+
+    let filter_pill = container(filter_pill_row)
+        .padding([1, 8])
+        .width(Length::Fill)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
+            border: Border {
+                radius: 6.0.into(),
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+            },
+            ..container::Style::default()
+        });
+
+    let filter_bar = container(
+        row![refresh_btn, filter_pill]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    )
+    .padding([6, 8])
+    .style(|_theme| container::Style {
+        border: Border {
+            width: 1.0,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
 
     container(
         column![
-            sidebar_title,
-            scrollable(file_tree).height(Length::Fill),
+            nav_header,
+            scrollable(file_tree_col).height(Length::Fill),
             filter_bar,
         ]
         .height(Length::Fill),
     )
-    .width(230)
+    .width(245)
     .height(Length::Fill)
     .style(|_theme| container::Style {
-        background: Some(Background::Color(SIDEBAR_BG)),
+        background: Some(Background::Color(SIDEBAR_TRANSLUCENT_BG)),
         border: Border {
             width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
             ..Border::default()
         },
         ..container::Style::default()
@@ -454,13 +669,91 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     .into()
 }
 
+fn push_file_node<'a>(
+    mut col: iced::widget::Column<'a, Message>,
+    node: &'a FileNode,
+    depth: usize,
+    filter_query: &str,
+    selected_path: Option<&PathBuf>,
+    showing_settings: bool,
+) -> iced::widget::Column<'a, Message> {
+    let is_selected = !showing_settings && selected_path == Some(&node.path);
+    let indent = (depth as f32) * 13.0;
+    let expanded = node.is_expanded || !filter_query.is_empty();
+
+    let icon_bytes = if node.is_xcodeproj {
+        assets::TEMPLATE_APP_SVG
+    } else if node.is_xcassets {
+        assets::ICON_XCASSETS_SVG
+    } else if node.is_dir {
+        assets::ICON_FOLDER_BLUE_SVG
+    } else if node.name.ends_with(".swift") {
+        assets::ICON_SWIFT_BIRD_SVG
+    } else if node.name.ends_with(".md") || node.name.eq_ignore_ascii_case("README") || node.name.eq_ignore_ascii_case("LICENSE") {
+        assets::ICON_MARKDOWN_SVG
+    } else {
+        assets::ICON_GENERIC_DOC_SVG
+    };
+
+    let mut row_content = row![space().width(indent)].spacing(5).align_y(Alignment::Center).width(Length::Fill);
+
+    if node.is_dir && !node.is_xcassets {
+        let chevron = if expanded { "⌵" } else { "›" };
+        row_content = row_content.push(
+            text(chevron)
+                .size(10.5)
+                .color(if is_selected { Color::WHITE } else { theme::TEXT_MUTED }),
+        );
+    } else {
+        row_content = row_content.push(space().width(10));
+    }
+
+    row_content = row_content
+        .push(svg(svg::Handle::from_memory(icon_bytes)).width(15).height(15))
+        .push(
+            text(&node.name)
+                .size(12)
+                .color(if is_selected {
+                    Color::WHITE
+                } else {
+                    theme::TEXT_PRIMARY
+                }),
+        );
+
+    let msg = if node.is_xcodeproj {
+        Message::IdeSelectProjectRoot
+    } else if node.is_dir && !node.is_xcassets {
+        Message::IdeToggleFolder(node.path.clone())
+    } else {
+        Message::IdeSelectFile(node.path.clone())
+    };
+
+    let item_btn = button(row_content)
+        .width(Length::Fill)
+        .padding([3, 6])
+        .style(move |_theme, status| sidebar_item_style(is_selected, status))
+        .on_press(msg);
+
+    col = col.push(item_btn);
+
+    if node.is_dir && !node.is_xcassets && expanded {
+        for child in &node.children {
+            if child.matches_filter(filter_query) {
+                col = push_file_node(col, child, depth + 1, filter_query, selected_path, showing_settings);
+            }
+        }
+    }
+
+    col
+}
+
 fn sidebar_item_style(is_selected: bool, status: button::Status) -> button::Style {
     let bg = if is_selected {
-        Some(Background::Color(theme::ACCENT_BLUE))
+        Some(Background::Color(XCODE_BLUE_SELECT))
     } else {
         match status {
-            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
-            button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))),
+            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.07))),
+            button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.12))),
             _ => None,
         }
     };
@@ -474,7 +767,7 @@ fn sidebar_item_style(is_selected: bool, status: button::Status) -> button::Styl
 }
 
 fn view_center_content(state: &State) -> Element<'_, Message> {
-    if state.ide.selected_item == IdeItem::ProjectRoot {
+    if state.ide.show_project_settings {
         view_project_settings(state)
     } else {
         view_code_editor_and_canvas(state)
@@ -652,18 +945,25 @@ fn settings_input_row<'a>(label: &'static str, val: &str) -> Element<'a, Message
 // CODE EDITOR + LIVE CANVAS SIMULATOR (IMAGE 1)
 // =========================================================================
 fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
-    let current_file_name = match state.ide.selected_item {
-        IdeItem::ProjectRoot => "Project",
-        IdeItem::AppSwift => "App.swift",
-        IdeItem::ContentViewSwift => "ContentView.swift",
-        IdeItem::ItemSwift => "Item.swift",
-    };
+    let current_file_name = &state.ide.current_file_name;
 
-    let language_badge = match state.ide.current_extension.as_str() {
-        "swift" => "Swift",
-        "rs" => "Rust",
-        "json" => "JSON",
-        _ => "Plain Text",
+    let (language_badge, syntax_token) = match state.ide.current_extension.as_str() {
+        "swift" => ("Swift", "swift"),
+        "rs" => ("Rust", "rs"),
+        "json" => ("JSON", "json"),
+        "md" | "markdown" => ("Markdown", "md"),
+        "toml" => ("TOML", "toml"),
+        "py" => ("Python", "py"),
+        "js" => ("JavaScript", "js"),
+        "ts" => ("TypeScript", "ts"),
+        "html" => ("HTML", "html"),
+        "css" => ("CSS", "css"),
+        "xml" | "plist" => ("XML", "xml"),
+        "yaml" | "yml" => ("YAML", "yaml"),
+        "sh" => ("Shell", "sh"),
+        "c" | "h" => ("C", "c"),
+        "cpp" | "hpp" => ("C++", "cpp"),
+        _ => ("Plain Text", "txt"),
     };
 
     let cursor = state.ide.editor_content.cursor();
@@ -671,12 +971,117 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
     let current_col_idx = cursor.position.column;
     let total_lines = state.ide.editor_content.line_count().max(1);
 
-    // Breadcrumbs bar: Ncode > Project > File > Language Badge
-    let breadcrumb_bar = row![
-        text(format!("{} › {} › {}", state.ide.project_name, state.ide.project_name, current_file_name))
-            .size(11)
+    // Open File Tabs Bar (Xcode 15/16 style)
+    let mut tabs_row = row![].spacing(2).align_y(Alignment::Center);
+    for tab_path in &state.ide.open_tabs {
+        let fname = tab_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "File".into());
+        let is_active = state.ide.selected_path.as_ref() == Some(tab_path);
+        let icon = if fname.ends_with(".swift") {
+            assets::ICON_SWIFT_BIRD_SVG
+        } else if fname.ends_with(".md") {
+            assets::ICON_MARKDOWN_SVG
+        } else {
+            assets::ICON_GENERIC_DOC_SVG
+        };
+
+        let select_msg = Message::IdeSelectFile(tab_path.clone());
+        let close_msg = Message::IdeCloseTab(tab_path.clone());
+
+        let tab_pill = container(
+            row![
+                button(
+                    row![
+                        svg(svg::Handle::from_memory(icon)).width(13).height(13),
+                        text(fname)
+                            .size(11.5)
+                            .font(if is_active { theme::semibold_font() } else { theme::system_ui_font() })
+                            .color(if is_active { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED }),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 8])
+                .style(|_theme, _status| button::Style {
+                    background: None,
+                    ..button::Style::default()
+                })
+                .on_press(select_msg),
+                button(text("×").size(12).color(theme::TEXT_MUTED))
+                    .padding([2, 5])
+                    .style(theme::action_row_style)
+                    .on_press(close_msg),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(if is_active {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+            } else {
+                Color::TRANSPARENT
+            })),
+            border: Border {
+                radius: 4.0.into(),
+                width: 1.0,
+                color: if is_active {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+                } else {
+                    Color::TRANSPARENT
+                },
+            },
+            ..container::Style::default()
+        });
+
+        tabs_row = tabs_row.push(tab_pill);
+    }
+
+    let tabs_bar = if state.ide.open_tabs.is_empty() {
+        None
+    } else {
+        Some(
+            container(tabs_row)
+                .width(Length::Fill)
+                .padding(padding::left(10).right(10).top(4).bottom(4))
+                .style(|_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgb(28.0 / 255.0, 29.0 / 255.0, 32.0 / 255.0))),
+                    border: Border {
+                        width: 1.0,
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+        )
+    };
+
+    // Breadcrumbs bar: Project > File > Save (if dirty) > Language Badge
+    let mut breadcrumb_row = row![
+        svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG)).width(13).height(13),
+        text(format!("{} › {}", state.ide.project_name, current_file_name))
+            .size(11.5)
             .color(theme::TEXT_MUTED),
         space().width(Length::Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if state.ide.has_unsaved_changes {
+        breadcrumb_row = breadcrumb_row.push(
+            button(
+                text("Save")
+                    .size(10.5)
+                    .font(theme::semibold_font())
+                    .color(Color::WHITE),
+            )
+            .padding([2, 8])
+            .style(theme::primary_button_style)
+            .on_press(Message::IdeSaveCurrentFile),
+        );
+    }
+
+    breadcrumb_row = breadcrumb_row.push(
         container(
             text(format!("{} ▾", language_badge))
                 .size(10.5)
@@ -693,16 +1098,9 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
             },
             ..container::Style::default()
         }),
-    ]
-    .align_y(Alignment::Center)
-    .padding(padding::left(16).right(16).top(6).bottom(6));
+    );
 
-    let syntax_token = match state.ide.current_extension.as_str() {
-        "swift" => "swift",
-        "rs" => "rs",
-        "json" => "json",
-        _ => "txt",
-    };
+    let breadcrumb_bar = breadcrumb_row.padding(padding::left(14).right(14).top(6).bottom(6));
 
     // Professional Code Editor Gutter (Xcode-like Line Numbers)
     let mut gutter_column = column![].spacing(0);
@@ -743,9 +1141,13 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
 
     let editor_area = row![gutter_container, editor_widget].height(Length::Fill);
 
-    let editor_column = container(
-        column![breadcrumb_bar, editor_area].height(Length::Fill),
-    )
+    let mut editor_col_inner = column![].height(Length::Fill);
+    if let Some(tbar) = tabs_bar {
+        editor_col_inner = editor_col_inner.push(tbar);
+    }
+    editor_col_inner = editor_col_inner.push(breadcrumb_bar).push(editor_area);
+
+    let editor_column = container(editor_col_inner)
     .width(Length::FillPortion(54))
     .height(Length::Fill)
     .style(|_theme| container::Style {

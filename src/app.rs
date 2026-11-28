@@ -60,6 +60,105 @@ impl Default for WizardState {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct FileNode {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub is_xcodeproj: bool,
+    pub is_xcassets: bool,
+    pub is_expanded: bool,
+    pub children: Vec<FileNode>,
+}
+
+impl FileNode {
+    pub fn toggle_expanded(&mut self, target: &PathBuf) -> bool {
+        if &self.path == target && self.is_dir {
+            self.is_expanded = !self.is_expanded;
+            return true;
+        }
+        for child in &mut self.children {
+            if child.toggle_expanded(target) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn matches_filter(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let q = query.to_lowercase();
+        if self.name.to_lowercase().contains(&q) {
+            return true;
+        }
+        self.children.iter().any(|c| c.matches_filter(query))
+    }
+}
+
+fn scan_directory(dir: &std::path::Path, depth: usize) -> Vec<FileNode> {
+    if depth > 6 {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+
+    let mut nodes = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+
+        // Skip noisy metadata/build directories
+        if name == ".git" || name == ".DS_Store" || name == "target" || name == "xcuserdata" || name == ".build" {
+            continue;
+        }
+
+        let is_dir = path.is_dir();
+        let is_xcodeproj = is_dir && name.ends_with(".xcodeproj");
+        let is_xcassets = is_dir && name.ends_with(".xcassets");
+
+        let children = if is_dir && !is_xcassets {
+            scan_directory(&path, depth + 1)
+        } else {
+            Vec::new()
+        };
+
+        nodes.push(FileNode {
+            name,
+            path,
+            is_dir,
+            is_xcodeproj,
+            is_xcassets,
+            is_expanded: depth < 1 && !is_xcodeproj,
+            children,
+        });
+    }
+
+    nodes.sort_by(|a, b| {
+        match (a.is_dir, b.is_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        }
+    });
+
+    nodes
+}
+
+fn detect_git_branch(root: Option<&PathBuf>) -> String {
+    if let Some(dir) = root {
+        let head = dir.join(".git").join("HEAD");
+        if let Ok(contents) = std::fs::read_to_string(head)
+            && let Some(branch) = contents.trim().strip_prefix("ref: refs/heads/")
+        {
+            return branch.to_string();
+        }
+    }
+    "main".to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdeItem {
     ProjectRoot,
@@ -83,10 +182,22 @@ pub struct IdeState {
     pub project_name: String,
     pub project_path: Option<PathBuf>,
     pub selected_item: IdeItem,
+    pub selected_path: Option<PathBuf>,
+    pub show_project_settings: bool,
     pub settings_tab: IdeTab,
     pub current_extension: String,
+    pub current_file_name: String,
     pub has_item_swift: bool,
     pub editor_content: text_editor::Content,
+    pub file_tree: Vec<FileNode>,
+    pub sidebar_filter: String,
+    pub sidebar_visible: bool,
+    pub active_navigator_tab: usize,
+    pub git_branch: String,
+    pub build_status: String,
+    pub is_running: bool,
+    pub open_tabs: Vec<PathBuf>,
+    pub has_unsaved_changes: bool,
 }
 
 impl IdeState {
@@ -96,27 +207,137 @@ impl IdeState {
             project_name
         );
 
-        // If the project exists on disk and has ContentView.swift, read from it directly
-        let loaded_code = if let Some(ref path) = project_path {
-            let direct_file = path.join(project_name).join("ContentView.swift");
-            std::fs::read_to_string(direct_file).unwrap_or(initial_code)
-        } else {
-            initial_code
-        };
+        let file_tree = project_path
+            .as_ref()
+            .map(|p| scan_directory(p, 0))
+            .unwrap_or_default();
+        let git_branch = detect_git_branch(project_path.as_ref());
+
+        // Find ContentView.swift or first swift file on disk
+        let default_file = project_path.as_ref().and_then(|p| {
+            let direct = p.join(project_name).join("ContentView.swift");
+            if direct.exists() {
+                Some(direct)
+            } else {
+                find_first_code_file(&file_tree)
+            }
+        });
+
+        let (loaded_code, selected_path, current_file_name, current_extension, open_tabs) =
+            if let Some(ref fpath) = default_file {
+                let code = std::fs::read_to_string(fpath).unwrap_or(initial_code);
+                let fname = fpath
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "ContentView.swift".into());
+                let ext = fpath
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_else(|| "swift".into());
+                (code, Some(fpath.clone()), fname, ext, vec![fpath.clone()])
+            } else {
+                (
+                    initial_code,
+                    None,
+                    "ContentView.swift".into(),
+                    "swift".into(),
+                    Vec::new(),
+                )
+            };
 
         Self {
             project_name: project_name.to_string(),
             project_path,
             selected_item: IdeItem::ContentViewSwift,
+            selected_path,
+            show_project_settings: false,
             settings_tab: IdeTab::General,
-            current_extension: "swift".into(),
+            current_extension,
+            current_file_name,
             has_item_swift: has_swift_data,
             editor_content: text_editor::Content::with_text(&loaded_code),
+            file_tree,
+            sidebar_filter: String::new(),
+            sidebar_visible: true,
+            active_navigator_tab: 0,
+            git_branch,
+            build_status: "Ready".into(),
+            is_running: false,
+            open_tabs,
+            has_unsaved_changes: false,
+        }
+    }
+
+    pub fn open_file_path(&mut self, path: PathBuf) {
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".xcodeproj")) {
+                self.selected_item = IdeItem::ProjectRoot;
+                self.selected_path = Some(path);
+                self.show_project_settings = true;
+            } else {
+                self.toggle_folder(&path);
+            }
+            return;
+        }
+
+        self.show_project_settings = false;
+        self.selected_path = Some(path.clone());
+        self.current_file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "File".into());
+        self.current_extension = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| "txt".into());
+
+        if !self.open_tabs.contains(&path) {
+            self.open_tabs.push(path.clone());
+        }
+
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            self.editor_content = text_editor::Content::with_text(&content);
+        } else {
+            self.editor_content = text_editor::Content::with_text("// Binary or unreadable file");
+        }
+        self.has_unsaved_changes = false;
+    }
+
+    pub fn toggle_folder(&mut self, path: &PathBuf) {
+        for node in &mut self.file_tree {
+            if node.toggle_expanded(path) {
+                break;
+            }
+        }
+    }
+
+    pub fn save_current_file(&mut self) {
+        if let Some(ref path) = self.selected_path
+            && path.is_file()
+        {
+            if let Err(err) = std::fs::write(path, self.editor_content.text()) {
+                eprintln!("Failed to save {}: {err}", path.display());
+            } else {
+                self.has_unsaved_changes = false;
+                self.build_status = "Saved".into();
+            }
+        }
+    }
+
+    pub fn refresh_tree(&mut self) {
+        if let Some(ref path) = self.project_path {
+            self.file_tree = scan_directory(path, 0);
         }
     }
 
     pub fn load_file(&mut self, item: IdeItem) {
         self.selected_item = item;
+        if item == IdeItem::ProjectRoot {
+            self.show_project_settings = true;
+            self.selected_path = self.project_path.clone();
+            return;
+        }
+        self.show_project_settings = false;
         let file_subpath = match item {
             IdeItem::ProjectRoot => return,
             IdeItem::AppSwift => format!("{}/{}App.swift", self.project_name, self.project_name),
@@ -125,11 +346,17 @@ impl IdeState {
         };
 
         self.current_extension = "swift".into();
+        self.current_file_name = match item {
+            IdeItem::AppSwift => format!("{}App.swift", self.project_name),
+            IdeItem::ContentViewSwift => "ContentView.swift".into(),
+            IdeItem::ItemSwift => "Item.swift".into(),
+            IdeItem::ProjectRoot => String::new(),
+        };
 
         if let Some(ref root) = self.project_path {
             let full_path = root.join(&file_subpath);
-            if let Ok(content) = std::fs::read_to_string(full_path) {
-                self.editor_content = text_editor::Content::with_text(&content);
+            if full_path.exists() {
+                self.open_file_path(full_path);
                 return;
             }
         }
@@ -142,7 +369,22 @@ impl IdeState {
             IdeItem::ProjectRoot => String::new(),
         };
         self.editor_content = text_editor::Content::with_text(&fallback);
+        self.has_unsaved_changes = false;
     }
+}
+
+fn find_first_code_file(nodes: &[FileNode]) -> Option<PathBuf> {
+    for node in nodes {
+        if !node.is_dir && (node.name.ends_with(".swift") || node.name.ends_with(".rs") || node.name.ends_with(".md")) {
+            return Some(node.path.clone());
+        }
+        if node.is_dir && !node.is_xcodeproj && !node.is_xcassets
+            && let Some(found) = find_first_code_file(&node.children)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -286,6 +528,15 @@ pub enum Message {
 
     // IDE flow
     IdeBackToWelcome,
+    IdeToggleSidebar,
+    IdeNavigatorTab(usize),
+    IdeFilterChanged(String),
+    IdeToggleFolder(PathBuf),
+    IdeSelectFile(PathBuf),
+    IdeSelectProjectRoot,
+    IdeCloseTab(PathBuf),
+    IdeSaveCurrentFile,
+    IdeRefreshTree,
     IdeSelectItem(IdeItem),
     IdeSettingsTab(IdeTab),
     IdeEditorAction(text_editor::Action),
@@ -361,9 +612,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 .unwrap_or_else(|| "File".into());
             let parent = path.parent().map(PathBuf::from);
             state.ide = IdeState::new(&name, parent, false);
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                state.ide.editor_content = text_editor::Content::with_text(&content);
-            }
+            state.ide.open_file_path(path.clone());
             push_recent(state, path, RecentKind::File);
             state.screen = Screen::Ide;
         }
@@ -526,6 +775,43 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::IdeBackToWelcome => {
             state.screen = Screen::Welcome;
         }
+        Message::IdeToggleSidebar => {
+            state.ide.sidebar_visible = !state.ide.sidebar_visible;
+        }
+        Message::IdeNavigatorTab(idx) => {
+            state.ide.active_navigator_tab = idx;
+        }
+        Message::IdeFilterChanged(filter) => {
+            state.ide.sidebar_filter = filter;
+        }
+        Message::IdeToggleFolder(path) => {
+            state.ide.toggle_folder(&path);
+        }
+        Message::IdeSelectFile(path) => {
+            state.ide.open_file_path(path);
+        }
+        Message::IdeSelectProjectRoot => {
+            state.ide.selected_item = IdeItem::ProjectRoot;
+            state.ide.selected_path = state.ide.project_path.clone();
+            state.ide.show_project_settings = true;
+        }
+        Message::IdeCloseTab(path) => {
+            state.ide.open_tabs.retain(|p| p != &path);
+            if state.ide.selected_path.as_ref() == Some(&path) {
+                if let Some(next) = state.ide.open_tabs.last().cloned() {
+                    state.ide.open_file_path(next);
+                } else {
+                    state.ide.selected_path = None;
+                    state.ide.show_project_settings = true;
+                }
+            }
+        }
+        Message::IdeSaveCurrentFile => {
+            state.ide.save_current_file();
+        }
+        Message::IdeRefreshTree => {
+            state.ide.refresh_tree();
+        }
         Message::IdeSelectItem(item) => {
             state.ide.load_file(item);
         }
@@ -533,9 +819,21 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.ide.settings_tab = tab;
         }
         Message::IdeEditorAction(action) => {
+            let is_edit = action.is_edit();
             state.ide.editor_content.perform(action);
+            if is_edit {
+                state.ide.has_unsaved_changes = true;
+                state.ide.build_status = "Edited".into();
+            }
         }
-        Message::IdeRunProject | Message::IdeStopProject => {}
+        Message::IdeRunProject => {
+            state.ide.is_running = true;
+            state.ide.build_status = "Running on iPhone 15 Pro".into();
+        }
+        Message::IdeStopProject => {
+            state.ide.is_running = false;
+            state.ide.build_status = "Ready".into();
+        }
     }
 
     Task::none()

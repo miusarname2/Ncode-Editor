@@ -1,9 +1,9 @@
 //! Xcode-like IDE workspace:
-//! - Top toolbar with Run/Stop, Scheme/Device selector, Status pill, and top-right `x ⬛ -` window controls.
+//! - Top toolbar with Run/Stop, Scheme/Device selector, Status pill, and standard top-right `⚙️ − 🗗 ×` window controls.
 //! - Left Navigator sidebar (Project root and files).
 //! - Center:
 //!     * If project root is clicked -> Project Settings (General tab, Supported Destinations, Minimum Deployments, Identity, etc.)
-//!     * If code file (ContentView.swift, etc.) is clicked -> Code Editor with line numbers + Live iPhone 15 Pro simulator preview.
+//!     * If code file (ContentView.swift, etc.) is clicked -> Code Editor with syntax highlighting (syntect/Swift) + Live iPhone 15 Pro simulator preview.
 
 use crate::app::{IdeItem, IdeTab, Message, State};
 use crate::assets;
@@ -126,13 +126,14 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         ..container::Style::default()
     });
 
-    // Right group: Aesthetic "x ⬛ -" controls
+    // Right group: Standard clean window options (⚙ Settings, − Minimize, 🗖/🗗 Maximize/Restore, ✕ Close)
     let right_window_controls = row![
-        window_control_btn("−", Message::MinimizeWindow),
-        window_control_btn("⬛", Message::MaximizeWindow),
-        window_control_btn("×", Message::CloseWindow),
+        standard_window_icon_btn(assets::ICON_SETTINGS_SVG, Message::IdeSelectItem(IdeItem::ProjectRoot)),
+        standard_window_icon_btn(assets::ICON_MINIMIZE_SVG, Message::MinimizeWindow),
+        standard_window_icon_btn(assets::ICON_MAXIMIZE_RESTORE_SVG, Message::MaximizeWindow),
+        standard_close_window_btn(assets::ICON_CLOSE_SVG, Message::CloseWindow),
     ]
-    .spacing(6)
+    .spacing(4)
     .align_y(Alignment::Center);
 
     container(
@@ -159,30 +160,72 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .into()
 }
 
-fn window_control_btn<'a>(label: &'static str, on_press: Message) -> Element<'a, Message> {
-    button(center(text(label).size(11)).width(22).height(22))
-        .padding(0)
-        .style(|_theme, status| {
-            let (bg, color) = match status {
-                button::Status::Hovered => (
-                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.12))),
-                    theme::TEXT_PRIMARY,
-                ),
-                button::Status::Pressed => (
-                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.20))),
-                    theme::TEXT_PRIMARY,
-                ),
-                _ => (None, theme::TEXT_MUTED),
-            };
-            button::Style {
-                background: bg,
-                text_color: color,
-                border: border::rounded(6),
-                ..button::Style::default()
-            }
-        })
-        .on_press(on_press)
-        .into()
+fn standard_window_icon_btn<'a>(svg_bytes: &'static [u8], on_press: Message) -> Element<'a, Message> {
+    button(
+        center(
+            svg(svg::Handle::from_memory(svg_bytes))
+                .width(14)
+                .height(14)
+                .style(|_theme, _status| svg::Style {
+                    color: Some(theme::TEXT_MUTED),
+                }),
+        )
+        .width(26)
+        .height(24),
+    )
+    .padding(0)
+    .style(|_theme, status| {
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))),
+            button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))),
+            _ => None,
+        };
+        button::Style {
+            background: bg,
+            text_color: theme::TEXT_PRIMARY,
+            border: border::rounded(4),
+            ..button::Style::default()
+        }
+    })
+    .on_press(on_press)
+    .into()
+}
+
+fn standard_close_window_btn<'a>(svg_bytes: &'static [u8], on_press: Message) -> Element<'a, Message> {
+    button(
+        center(
+            svg(svg::Handle::from_memory(svg_bytes))
+                .width(13)
+                .height(13)
+                .style(|_theme, _status| svg::Style {
+                    color: Some(theme::TEXT_MUTED),
+                }),
+        )
+        .width(26)
+        .height(24),
+    )
+    .padding(0)
+    .style(|_theme, status| {
+        let (bg, icon_color) = match status {
+            button::Status::Hovered => (
+                Some(Background::Color(Color::from_rgb(232.0 / 255.0, 17.0 / 255.0, 35.0 / 255.0))),
+                Some(Color::WHITE),
+            ),
+            button::Status::Pressed => (
+                Some(Background::Color(Color::from_rgb(180.0 / 255.0, 10.0 / 255.0, 25.0 / 255.0))),
+                Some(Color::WHITE),
+            ),
+            _ => (None, None),
+        };
+        button::Style {
+            background: bg,
+            text_color: icon_color.unwrap_or(theme::TEXT_PRIMARY),
+            border: border::rounded(4),
+            ..button::Style::default()
+        }
+    })
+    .on_press(on_press)
+    .into()
 }
 
 fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
@@ -199,6 +242,7 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     let is_root_selected = state.ide.selected_item == IdeItem::ProjectRoot;
     let is_file_selected = state.ide.selected_item == IdeItem::ContentViewSwift;
     let is_app_selected = state.ide.selected_item == IdeItem::AppSwift;
+    let is_item_selected = state.ide.selected_item == IdeItem::ItemSwift;
 
     let root_item = button(
         row![
@@ -262,6 +306,29 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     .style(move |_theme, status| sidebar_item_style(is_file_selected, status))
     .on_press(Message::IdeSelectItem(IdeItem::ContentViewSwift));
 
+    let item_swift_item = if state.ide.has_item_swift {
+        let btn = button(
+            row![
+                space().width(24),
+                svg(svg::Handle::from_memory(assets::ICON_FILE_SVG)).width(15).height(15),
+                text("Item.swift")
+                    .size(12)
+                    .color(if is_item_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([4, 8])
+        .style(move |_theme, status| sidebar_item_style(is_item_selected, status))
+        .on_press(Message::IdeSelectItem(IdeItem::ItemSwift));
+
+        Some(btn)
+    } else {
+        None
+    };
+
     let assets_item = row![
         space().width(24),
         svg(svg::Handle::from_memory(assets::TEMPLATE_STICKER_SVG)).width(15).height(15),
@@ -271,26 +338,32 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .padding([4, 8]);
 
-    let preview_item = row![
-        space().width(24),
-        text("›").size(11).color(theme::TEXT_MUTED),
+    let tests_folder = row![
+        space().width(12),
+        text("⌵").size(11).color(theme::TEXT_MUTED),
         svg(svg::Handle::from_memory(assets::ICON_OPEN_PROJECT_SVG)).width(15).height(15),
-        text("Preview Content").size(12).color(theme::TEXT_MUTED),
+        text(format!("{}Tests", state.ide.project_name)).size(12).color(theme::TEXT_MUTED),
     ]
-    .spacing(7)
+    .spacing(6)
     .align_y(Alignment::Center)
     .padding([4, 8]);
 
-    let file_tree = column![
+    let mut file_tree = column![
         root_item,
         folder_item,
         app_item,
         content_view_item,
-        assets_item,
-        preview_item,
-    ]
-    .spacing(2)
-    .padding(padding::left(6).right(6));
+    ];
+
+    if let Some(item_btn) = item_swift_item {
+        file_tree = file_tree.push(item_btn);
+    }
+
+    file_tree = file_tree
+        .push(assets_item)
+        .push(tests_folder)
+        .spacing(2)
+        .padding(padding::left(6).right(6));
 
     let filter_bar = row![
         text("+").size(14).color(theme::TEXT_MUTED),
@@ -523,18 +596,59 @@ fn settings_input_row<'a>(label: &'static str, val: &str) -> Element<'a, Message
 // CODE EDITOR + LIVE CANVAS SIMULATOR (IMAGE 1)
 // =========================================================================
 fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
-    // Breadcrumbs bar: Ncode > Project > ContentView.swift > ContentView
+    let current_file_name = match state.ide.selected_item {
+        IdeItem::ProjectRoot => "Project",
+        IdeItem::AppSwift => "App.swift",
+        IdeItem::ContentViewSwift => "ContentView.swift",
+        IdeItem::ItemSwift => "Item.swift",
+    };
+
+    let language_badge = match state.ide.current_extension.as_str() {
+        "swift" => "Swift",
+        "rs" => "Rust",
+        "json" => "JSON",
+        _ => "Plain Text",
+    };
+
+    // Breadcrumbs bar: Ncode > Project > File > Language Badge
     let breadcrumb_bar = row![
-        text(format!("{} › {} › ContentView.swift", state.ide.project_name, state.ide.project_name))
+        text(format!("{} › {} › {}", state.ide.project_name, state.ide.project_name, current_file_name))
             .size(11)
             .color(theme::TEXT_MUTED),
+        space().width(Length::Fill),
+        container(
+            text(format!("{} ▾", language_badge))
+                .size(10.5)
+                .font(theme::semibold_font())
+                .color(theme::ACCENT_BLUE),
+        )
+        .padding([2, 8])
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.12))),
+            border: Border {
+                radius: 4.0.into(),
+                width: 1.0,
+                color: Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.25),
+            },
+            ..container::Style::default()
+        }),
     ]
+    .align_y(Alignment::Center)
     .padding(padding::left(16).right(16).top(6).bottom(6));
 
+    let syntax_token = match state.ide.current_extension.as_str() {
+        "swift" => "swift",
+        "rs" => "rs",
+        "json" => "json",
+        _ => "txt",
+    };
+
+    // Text editor with active syntax highlighting per file language
     let editor_widget = text_editor(&state.ide.editor_content)
         .font(Font::MONOSPACE)
         .size(13)
         .padding(12)
+        .highlight(syntax_token, iced::highlighter::Theme::SolarizedDark)
         .style(theme::ide_editor_style)
         .on_action(Message::IdeEditorAction);
 

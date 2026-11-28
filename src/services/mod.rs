@@ -1,4 +1,5 @@
-//! Background services (OS dialogs, Git operations).
+//! Background services (OS dialogs, Git operations, Project generator).
 
 pub mod dialogs;
 pub mod git;
+pub mod project_gen;

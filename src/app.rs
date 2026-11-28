@@ -1,5 +1,6 @@
 //! Application state, messages, update logic, and view routing.
 
+use crate::services::project_gen::{create_project_on_disk, NewProjectConfig};
 use crate::services::{dialogs, git};
 use crate::templates::PlatformTab;
 use crate::views::ide::workspace;
@@ -64,6 +65,7 @@ pub enum IdeItem {
     ProjectRoot,
     AppSwift,
     ContentViewSwift,
+    ItemSwift,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,24 +81,67 @@ pub enum IdeTab {
 
 pub struct IdeState {
     pub project_name: String,
+    pub project_path: Option<PathBuf>,
     pub selected_item: IdeItem,
     pub settings_tab: IdeTab,
+    pub current_extension: String,
+    pub has_item_swift: bool,
     pub editor_content: text_editor::Content,
 }
 
 impl IdeState {
-    pub fn new(project_name: &str) -> Self {
+    pub fn new(project_name: &str, project_path: Option<PathBuf>, has_swift_data: bool) -> Self {
         let initial_code = format!(
             "//\n// ContentView.swift\n// {}\n//\n// Created by Ncode on 28/4/24.\n//\n\nimport SwiftUI\n\nstruct ContentView: View {{\n    var body: some View {{\n        VStack {{\n            Image(systemName: \"globe\")\n                .imageScale(.large)\n                .foregroundStyle(.tint)\n            Text(\"Hello, world!\")\n        }}\n        .padding()\n    }}\n}}\n\n#Preview {{\n    ContentView()\n}}\n",
             project_name
         );
 
+        // If the project exists on disk and has ContentView.swift, read from it directly
+        let loaded_code = if let Some(ref path) = project_path {
+            let direct_file = path.join(project_name).join("ContentView.swift");
+            std::fs::read_to_string(direct_file).unwrap_or(initial_code)
+        } else {
+            initial_code
+        };
+
         Self {
             project_name: project_name.to_string(),
+            project_path,
             selected_item: IdeItem::ContentViewSwift,
             settings_tab: IdeTab::General,
-            editor_content: text_editor::Content::with_text(&initial_code),
+            current_extension: "swift".into(),
+            has_item_swift: has_swift_data,
+            editor_content: text_editor::Content::with_text(&loaded_code),
         }
+    }
+
+    pub fn load_file(&mut self, item: IdeItem) {
+        self.selected_item = item;
+        let file_subpath = match item {
+            IdeItem::ProjectRoot => return,
+            IdeItem::AppSwift => format!("{}/{}App.swift", self.project_name, self.project_name),
+            IdeItem::ContentViewSwift => format!("{}/ContentView.swift", self.project_name),
+            IdeItem::ItemSwift => format!("{}/Item.swift", self.project_name),
+        };
+
+        self.current_extension = "swift".into();
+
+        if let Some(ref root) = self.project_path {
+            let full_path = root.join(&file_subpath);
+            if let Ok(content) = std::fs::read_to_string(full_path) {
+                self.editor_content = text_editor::Content::with_text(&content);
+                return;
+            }
+        }
+
+        // Fallback default code
+        let fallback = match item {
+            IdeItem::AppSwift => format!("//\n// {}App.swift\n//\n\nimport SwiftUI\n\n@main\nstruct {}App: App {{\n    var body: some Scene {{\n        WindowGroup {{\n            ContentView()\n        }}\n    }}\n}}\n", self.project_name, self.project_name),
+            IdeItem::ContentViewSwift => "//\n// ContentView.swift\n//\n\nimport SwiftUI\n\nstruct ContentView: View {\n    var body: some View {\n        Text(\"Hello, world!\")\n    }\n}\n".to_string(),
+            IdeItem::ItemSwift => "//\n// Item.swift\n//\n\nimport Foundation\nimport SwiftData\n\n@Model\nfinal class Item {\n    var timestamp: Date\n    init(timestamp: Date) {\n        self.timestamp = timestamp\n    }\n}\n".to_string(),
+            IdeItem::ProjectRoot => String::new(),
+        };
+        self.editor_content = text_editor::Content::with_text(&fallback);
     }
 }
 
@@ -182,7 +227,7 @@ impl Default for State {
             recent_entries: Vec::new(),
             clone_form: CloneFormState::new(),
             wizard: WizardState::default(),
-            ide: IdeState::new("CursoiOS"),
+            ide: IdeState::new("CursoiOS", None, false),
         }
     }
 }
@@ -283,7 +328,8 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::SelectRecent(index) => {
             if let Some(entry) = state.recent_entries.get(index) {
-                state.ide = IdeState::new(&entry.name);
+                let has_swift_data = entry.path.join(&entry.name).join("Item.swift").exists();
+                state.ide = IdeState::new(&entry.name, Some(entry.path.clone()), has_swift_data);
                 state.screen = Screen::Ide;
             }
         }
@@ -303,7 +349,8 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "Project".into());
-            state.ide = IdeState::new(&name);
+            let has_swift_data = path.join(&name).join("Item.swift").exists();
+            state.ide = IdeState::new(&name, Some(path.clone()), has_swift_data);
             push_recent(state, path, RecentKind::Folder);
             state.screen = Screen::Ide;
         }
@@ -312,7 +359,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "File".into());
-            state.ide = IdeState::new(&name);
+            let parent = path.parent().map(PathBuf::from);
+            state.ide = IdeState::new(&name, parent, false);
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                state.ide.editor_content = text_editor::Content::with_text(&content);
+            }
             push_recent(state, path, RecentKind::File);
             state.screen = Screen::Ide;
         }
@@ -441,17 +492,33 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             let start = Some(git::default_clone_parent());
             return Task::perform(dialogs::pick_folder(start), Message::WizardCreatedFolder);
         }
-        Message::WizardCreatedFolder(Some(folder)) => {
+        Message::WizardCreatedFolder(Some(parent_folder)) => {
             let proj_name = if state.wizard.product_name.trim().is_empty() {
                 "NewNcodeProject".to_string()
             } else {
                 state.wizard.product_name.trim().to_string()
             };
-            let project_path = folder.join(&proj_name);
-            let _ = std::fs::create_dir_all(&project_path);
-            push_recent(state, project_path, RecentKind::Folder);
-            state.ide = IdeState::new(&proj_name);
-            state.screen = Screen::Ide;
+
+            let config = NewProjectConfig {
+                name: proj_name.clone(),
+                organization_id: state.wizard.organization_id.clone(),
+                language: state.wizard.language.clone(),
+                interface: state.wizard.interface.clone(),
+                storage: state.wizard.storage.clone(),
+                include_tests: state.wizard.include_tests,
+            };
+
+            match create_project_on_disk(&parent_folder, &config) {
+                Ok(created_project_path) => {
+                    let has_swift_data = state.wizard.storage == "SwiftData";
+                    push_recent(state, created_project_path.clone(), RecentKind::Folder);
+                    state.ide = IdeState::new(&proj_name, Some(created_project_path), has_swift_data);
+                    state.screen = Screen::Ide;
+                }
+                Err(err) => {
+                    eprintln!("Failed to create project on disk: {err}");
+                }
+            }
         }
         Message::WizardCreatedFolder(None) => {}
 
@@ -460,7 +527,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.screen = Screen::Welcome;
         }
         Message::IdeSelectItem(item) => {
-            state.ide.selected_item = item;
+            state.ide.load_file(item);
         }
         Message::IdeSettingsTab(tab) => {
             state.ide.settings_tab = tab;

@@ -17,7 +17,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 /// `scale` is computed by `DeviceProfile::scale(available_w, available_h)`.
 pub fn render<'a>(result: &'a ParseResult, scale: f32, dark: bool) -> Element<'a, Message> {
     let ctx = Ctx { scale, dark };
-    render_node(&result.root, ctx)
+    render_node(&result.root, ctx, None)
 }
 
 // ─── Rendering context ────────────────────────────────────────────────────────
@@ -81,15 +81,15 @@ impl Ctx {
 
 // ─── Node renderer ────────────────────────────────────────────────────────────
 
-fn render_node<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
-    let base = render_kind(node, ctx);
+fn render_node<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> Element<'a, Message> {
+    let base = render_kind(node, ctx, parent_axis);
     apply_modifiers(base, &node.modifiers, ctx)
 }
 
 fn find_fg_color(modifiers: &[Modifier], ctx: Ctx) -> Option<Color> {
     modifiers.iter().rev().find_map(|m| {
-        if let Modifier::ForegroundColor(c) = m {
-            Some(ctx.resolve_color(c))
+        if let Modifier::ForegroundColor(fc) = m {
+            Some(ctx.resolve_color(&fc.resolve(ctx.dark)))
         } else {
             None
         }
@@ -140,17 +140,17 @@ fn image_scale_size(scale: &str, default_pt: f32, ctx: Ctx) -> f32 {
     ctx.sz(pt)
 }
 
-fn render_children<'a>(children: &'a [ViewNode], ctx: Ctx) -> Vec<Element<'a, Message>> {
-    children.iter().map(|c| render_node(c, ctx)).collect()
+fn render_children<'a>(children: &'a [ViewNode], ctx: Ctx, axis: Option<Axis>) -> Vec<Element<'a, Message>> {
+    children.iter().map(|c| render_node(c, ctx, axis)).collect()
 }
 
-fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
+fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> Element<'a, Message> {
     match &node.kind {
         // ── Containers ───────────────────────────────────────────────────
         ViewKind::VStack { alignment, spacing } => {
             let align = ir_align_to_iced_h(*alignment);
             let sp = spacing.map(|s| ctx.px(s)).unwrap_or(ctx.px(8.0));
-            let children = render_children(&node.children, ctx);
+            let children = render_children(&node.children, ctx, Some(Axis::Vertical));
             let mut col = column(children).spacing(sp).align_x(align);
             // VStack fills width by default
             col = col.width(Length::Fill);
@@ -160,18 +160,18 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
         ViewKind::HStack { alignment, spacing } => {
             let align = ir_align_to_iced_v(*alignment);
             let sp = spacing.map(|s| ctx.px(s)).unwrap_or(ctx.px(8.0));
-            let children = render_children(&node.children, ctx);
+            let children = render_children(&node.children, ctx, Some(Axis::Horizontal));
             row(children).spacing(sp).align_y(align).width(Length::Fill).into()
         }
 
         ViewKind::ZStack { .. } => {
             // Use iced::widget::stack for true overlay rendering (centers children by default)
-            let children = render_children(&node.children, ctx);
+            let children = render_children(&node.children, ctx, parent_axis);
             stack(children).width(Length::Fill).into()
         }
 
         ViewKind::ScrollView => {
-            let children = render_children(&node.children, ctx);
+            let children = render_children(&node.children, ctx, parent_axis);
             scrollable(column(children).width(Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -200,7 +200,7 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
                 let mut row_children = Vec::new();
                 for _ in 0..cols {
                     if i < children_count {
-                        row_children.push(render_node(&node.children[i], ctx));
+                        row_children.push(render_node(&node.children[i], ctx, Some(Axis::Horizontal)));
                         i += 1;
                     }
                 }
@@ -218,7 +218,7 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
             };
             let mut col = column([]).spacing(1).width(Length::Fill);
             for child in &node.children {
-                let row_el = container(render_node(child, ctx))
+                let row_el = container(render_node(child, ctx, parent_axis))
                     .width(Length::Fill)
                     .padding([ctx.px(10.0) as u16, ctx.px(16.0) as u16])
                     .style(move |_| container::Style {
@@ -245,7 +245,7 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
             }
             for child in &node.children {
                 col = col.push(
-                    container(render_node(child, ctx))
+                    container(render_node(child, ctx, parent_axis))
                         .width(Length::Fill)
                         .padding([ctx.px(8.0) as u16, ctx.px(16.0) as u16])
                 );
@@ -260,7 +260,7 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
         }
 
         ViewKind::Group | ViewKind::IfElse { .. } => {
-            let children = render_children(&node.children, ctx);
+            let children = render_children(&node.children, ctx, parent_axis);
             column(children).width(Length::Fill).into()
         }
 
@@ -281,7 +281,7 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
                     .padding([ctx.px(12.0) as u16, ctx.px(16.0) as u16])
                 )
             } else { None };
-            let children = render_children(&node.children, ctx);
+            let children = render_children(&node.children, ctx, parent_axis);
             let mut col = column([]).width(Length::Fill);
             if let Some(tb) = title_bar { col = col.push(tb); }
             for c in children { col = col.push(c); }
@@ -291,7 +291,7 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
         ViewKind::TabView => {
             // Render children stacked; show tab bar at bottom
             let n = node.children.len().max(1) as u16;
-            let children = render_children(&node.children, ctx);
+            let children = render_children(&node.children, ctx, parent_axis);
             let mut col = column(children).width(Length::Fill).height(Length::Fill);
             // Simple tab bar placeholder
             let tab_bar = container(
@@ -318,13 +318,17 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
         }
 
         ViewKind::ForEach { .. } => {
-            let children = render_children(&node.children, ctx);
+            let children = render_children(&node.children, ctx, parent_axis);
             column(children).width(Length::Fill).into()
         }
 
         ViewKind::Spacer { min_length } => {
             let min = min_length.map(|v| ctx.px(v)).unwrap_or(0.0);
-            space().width(Length::Fill).height(min.max(1.0)).into()
+            match parent_axis {
+                Some(Axis::Horizontal) => space().width(Length::Fill).height(min.max(1.0)).into(),
+                Some(Axis::Vertical) => space().height(Length::Fill).width(min.max(1.0)).into(),
+                None => space().width(Length::Fill).height(min.max(1.0)).into(), // default to horizontal
+            }
         }
 
         ViewKind::Divider => {
@@ -522,7 +526,7 @@ fn apply_modifiers<'a>(
 
     for m in modifiers {
         match m {
-            Modifier::ForegroundColor(c) => fg = Some(ctx.resolve_color(c)),
+            Modifier::ForegroundColor(fc) => fg = Some(ctx.resolve_color(&fc.resolve(ctx.dark))),
             Modifier::Background(c)      => bg = Some(ctx.resolve_color(c)),
             Modifier::Padding(p)         => pad = Some(p),
             Modifier::Font(f)            => font_sz = Some(ctx.sz(f.size())),

@@ -65,6 +65,18 @@ impl IrColor {
     }
 }
 
+/// Axis for stack layout direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+impl Axis {
+    pub fn is_horizontal(&self) -> bool { matches!(self, Axis::Horizontal) }
+    pub fn is_vertical(&self) -> bool { matches!(self, Axis::Vertical) }
+}
+
 /// A semantic color that gets resolved at render time based on dark/light mode.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SemanticColor(pub String);
@@ -130,6 +142,32 @@ impl SemanticColor {
             _ => IrColor::rgb(0.5, 0.5, 0.5), // fallback
         }
     }
+
+    /// Create a SemanticColor from a name, if it's a known semantic color.
+    pub fn from_name(name: &str) -> Option<Self> {
+        if is_semantic_color(name) {
+            Some(SemanticColor(name.to_string()))
+        } else {
+            None
+        }
+    }
+}
+
+/// Check if a name corresponds to a semantic color.
+pub fn is_semantic_color(name: &str) -> bool {
+    matches!(name,
+        "primary" | "secondary" | "tertiary" | "quaternary"
+        | "label" | "secondaryLabel" | "tertiaryLabel" | "quaternaryLabel"
+        | "placeholderText"
+        | "tint" | "accentColor" | "accent"
+        | "background" | "groupedBackground"
+        | "secondaryBackground" | "secondaryGroupedBackground"
+        | "tertiaryBackground" | "tertiaryGroupedBackground"
+        | "separator" | "opaqueSeparator"
+        | "systemBlue" | "systemGreen" | "systemIndigo" | "systemOrange"
+        | "systemPink" | "systemPurple" | "systemRed" | "systemTeal" | "systemYellow"
+        | "systemGray" | "systemGray2" | "systemGray3" | "systemGray4" | "systemGray5" | "systemGray6"
+    )
 }
 
 /// Font styles supported by the renderer.
@@ -228,7 +266,7 @@ impl IrPadding {
 #[derive(Debug, Clone)]
 pub enum Modifier {
     Padding(IrPadding),
-    ForegroundColor(IrColor),
+    ForegroundColor(ForegroundColorValue),
     Background(IrColor),
     Font(IrFont),
     FontWeight(IrWeight),
@@ -248,6 +286,24 @@ pub enum Modifier {
     Shadow { color: IrColor, radius: f32, x: f32, y: f32 },
     Stroke { color: IrColor, line_width: f32 },
     Unknown(String),        // preserves name, renders nothing
+}
+
+/// A foreground color value that can be either a concrete color or a semantic color
+/// that gets resolved at render time based on dark/light mode.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForegroundColorValue {
+    Concrete(IrColor),
+    Semantic(SemanticColor),
+}
+
+impl ForegroundColorValue {
+    /// Resolve to a concrete IrColor based on dark/light mode.
+    pub fn resolve(&self, dark: bool) -> IrColor {
+        match self {
+            ForegroundColorValue::Concrete(c) => c.clone(),
+            ForegroundColorValue::Semantic(s) => s.resolve(dark),
+        }
+    }
 }
 
 /// A simple value: literal or reference to a variable.

@@ -317,12 +317,18 @@ impl Parser {
             "foregroundColor" | "foregroundStyle" => {
                 let args = self.parse_arg_list();
                 let col = args.first().and_then(|a| {
-                    if let IrValue::Color(c) = &a.1 { Some(c.clone()) }
+                    if let IrValue::Color(c) = &a.1 { 
+                        Some(ForegroundColorValue::Concrete(c.clone())) 
+                    }
                     else if let IrValue::Enum(_, case) = &a.1 {
                         // Handle .tint, .secondary, .primary, etc.
-                        IrColor::from_name(case)
+                        if let Some(semantic) = SemanticColor::from_name(case) {
+                            Some(ForegroundColorValue::Semantic(semantic))
+                        } else if let Some(col) = IrColor::from_name(case) {
+                            Some(ForegroundColorValue::Concrete(col))
+                        } else { None }
                     } else { None }
-                }).unwrap_or(IrColor::rgb(0.92, 0.92, 0.93));
+                }).unwrap_or(ForegroundColorValue::Concrete(IrColor::rgb(0.92, 0.92, 0.93)));
                 Some(Modifier::ForegroundColor(col))
             }
 

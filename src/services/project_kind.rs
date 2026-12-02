@@ -46,9 +46,11 @@ pub struct ProjectDetection {
     /// The dominant project kind (first match in priority order).
     pub primary: ProjectKind,
     /// All other project kinds also detected at the root (excludes `primary`).
+    #[allow(dead_code)]
     pub also: Vec<ProjectKind>,
     /// `true` when primary is a Swift type **and** at least one `.swift` file contains
     /// `import SwiftUI`.
+    #[allow(dead_code)]
     pub swiftui: bool,
 }
 
@@ -118,15 +120,6 @@ fn find_xcodeproj(dir: &Path, depth: usize, budget: &mut usize) -> bool {
         }
     }
     false
-}
-
-/// Checks whether `package.json` at `root` contains a script entry named `script_name`.
-fn package_json_has_script(root: &Path, script_name: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(root.join("package.json")) else {
-        return false;
-    };
-    // A quick substring search is sufficient; we don't need a full JSON parse.
-    text.contains(&format!("\"{script_name}\""))
 }
 
 // ---------------------------------------------------------------------------

@@ -16,25 +16,6 @@ impl IrColor {
     pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
         Self::rgba(r, g, b, 1.0)
     }
-    
-    /// Create an IrColor from a semantic color name, returning None if not semantic.
-    /// Semantic colors are resolved at render time based on dark/light mode.
-    pub fn from_semantic(name: &str) -> Option<SemanticColor> {
-        match name {
-            "primary" | "secondary" | "tertiary" | "quaternary" 
-            | "tint" | "accentColor" | "accent"
-            | "background" | "secondaryBackground" | "tertiaryBackground"
-            | "groupedBackground" | "secondaryGroupedBackground" | "tertiaryGroupedBackground"
-            | "separator" | "opaqueSeparator"
-            | "label" | "secondaryLabel" | "tertiaryLabel" | "quaternaryLabel"
-            | "placeholderText"
-            | "systemBlue" | "systemGreen" | "systemIndigo" | "systemOrange"
-            | "systemPink" | "systemPurple" | "systemRed" | "systemTeal" | "systemYellow"
-            | "systemGray" | "systemGray2" | "systemGray3" | "systemGray4" | "systemGray5" | "systemGray6"
-            => Some(SemanticColor(name.to_string())),
-            _ => None,
-        }
-    }
 
     /// Named colours matching SwiftUI semantics in dark mode
     /// (Ncode runs in dark theme, so we keep them legible on a dark background.)
@@ -70,11 +51,6 @@ impl IrColor {
 pub enum Axis {
     Horizontal,
     Vertical,
-}
-
-impl Axis {
-    pub fn is_horizontal(&self) -> bool { matches!(self, Axis::Horizontal) }
-    pub fn is_vertical(&self) -> bool { matches!(self, Axis::Vertical) }
 }
 
 /// A semantic color that gets resolved at render time based on dark/light mode.
@@ -172,6 +148,7 @@ pub fn is_semantic_color(name: &str) -> bool {
 
 /// Font styles supported by the renderer.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
 pub enum IrFont {
     LargeTitle,
     Title,
@@ -202,13 +179,6 @@ impl IrFont {
             Self::Caption2         => 11.0,
             Self::Footnote         => 13.0,
             Self::System { size, .. } => *size,
-        }
-    }
-    pub fn weight(&self) -> IrWeight {
-        match self {
-            Self::Headline => IrWeight::Semibold,
-            Self::System { weight, .. } => weight.clone(),
-            _ => IrWeight::Regular,
         }
     }
 }
@@ -253,17 +223,11 @@ impl IrPadding {
     pub fn uniform(v: f32) -> Self {
         Self { top: Some(v), bottom: Some(v), leading: Some(v), trailing: Some(v) }
     }
-    pub fn zero() -> Self { Self::uniform(0.0) }
-    /// Resolve to a single f32 (average of set sides, or default 16).
-    pub fn all_or(&self, default: f32) -> f32 {
-        let sides: Vec<f32> = [self.top, self.bottom, self.leading, self.trailing]
-            .iter().flatten().copied().collect();
-        if sides.is_empty() { default } else { sides.iter().sum::<f32>() / sides.len() as f32 }
-    }
 }
 
 /// A view modifier applied to a node.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum Modifier {
     Padding(IrPadding),
     ForegroundColor(ForegroundColorValue),
@@ -336,6 +300,7 @@ impl IrValue {
 
 /// The kind of a view node, carrying its primary arguments.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum ViewKind {
     // Containers
     VStack    { alignment: IrAlign, spacing: Option<f32> },
@@ -376,6 +341,7 @@ pub enum ViewKind {
 
 /// Grid item for LazyVGrid
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct GridItem {
     pub flexible: bool,
     pub min_size: Option<f32>,
@@ -401,6 +367,7 @@ impl ViewNode {
 
 /// Result returned by the parser.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ParseResult {
     /// The root view node (may be `Unsupported` if parsing failed completely).
     pub root: ViewNode,

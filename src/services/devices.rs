@@ -46,6 +46,16 @@ pub const PROFILES: &[DeviceProfile] = &[
         bezel: 18.0,
     },
     DeviceProfile {
+        name: "iPhone 14",
+        logical_width: 390.0,
+        logical_height: 844.0,
+        corner_radius: 47.33,
+        notch: Notch::Notch,
+        safe_top: 47.0,
+        safe_bottom: 34.0,
+        bezel: 11.0,
+    },
+    DeviceProfile {
         name: "iPhone 15",
         logical_width: 393.0,
         logical_height: 852.0,
@@ -128,7 +138,7 @@ pub const PROFILES: &[DeviceProfile] = &[
 ];
 
 /// Index of the default profile (iPhone 15 Pro).
-pub const DEFAULT_PROFILE_IDX: usize = 2;
+pub const DEFAULT_PROFILE_IDX: usize = 3;
 
 pub fn default_profile() -> &'static DeviceProfile {
     &PROFILES[DEFAULT_PROFILE_IDX]

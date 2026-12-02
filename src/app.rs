@@ -1209,12 +1209,6 @@ fn find_first_code_file(nodes: &[FileNode]) -> Option<PathBuf> {
     None
 }
 
-#[derive(Debug, Clone)]
-pub enum RightPanelMode {
-    Empty,
-    OpenPicker,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecentKind {
     Folder,
@@ -1281,8 +1275,6 @@ impl CloneFormState {
 
 pub struct State {
     pub screen: Screen,
-    pub show_on_launch: bool,
-    pub right_panel: RightPanelMode,
     pub recent_entries: Vec<RecentEntry>,
     pub clone_form: CloneFormState,
     pub wizard: WizardState,
@@ -1295,8 +1287,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             screen: Screen::Welcome,
-            show_on_launch: true,
-            right_panel: RightPanelMode::Empty,
             recent_entries: Vec::new(),
             clone_form: CloneFormState::new(),
             wizard: WizardState::default(),
@@ -1327,9 +1317,6 @@ pub enum Message {
 
     // Welcome actions
     CreateNewProject,
-    ShowOpenOptions,
-    ToggleShowOnLaunch(bool),
-    DismissRightPanel,
     ClearRecent,
     SelectRecent(usize),
 
@@ -1343,7 +1330,6 @@ pub enum Message {
     OpenCloneView,
     BackToWelcome,
     CloneUrlChanged(String),
-    CloneDestinationPicked(Option<PathBuf>),
     StartClone,
     CloneVerifyTick,
     CloneVerifyFolderPicked(Option<PathBuf>),
@@ -1498,15 +1484,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.wizard = WizardState::default();
             state.screen = Screen::NewProjectWizard;
         }
-        Message::ShowOpenOptions => {
-            state.right_panel = RightPanelMode::OpenPicker;
-        }
-        Message::ToggleShowOnLaunch(checked) => {
-            state.show_on_launch = checked;
-        }
-        Message::DismissRightPanel => {
-            state.right_panel = RightPanelMode::Empty;
-        }
         Message::ClearRecent => {
             state.recent_entries.clear();
         }
@@ -1570,10 +1547,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             }
             state.clone_form.url = url;
         }
-        Message::CloneDestinationPicked(Some(path)) => {
-            state.clone_form.parent_dir = path;
-        }
-        Message::CloneDestinationPicked(None) => {}
         Message::CloneToggleGitHubConnect => {
             state.clone_form.show_github_connect = !state.clone_form.show_github_connect;
         }

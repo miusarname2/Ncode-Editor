@@ -64,14 +64,6 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn default_bg(&self) -> Color {
-        if self.dark {
-            Color::from_rgb(0.11, 0.11, 0.12)
-        } else {
-            Color::WHITE
-        }
-    }
-
     /// iOS system blue (tint color) #0A84FF
     fn ios_blue(&self) -> Color {
         Color::from_rgb(0.04, 0.52, 1.0)
@@ -80,16 +72,6 @@ impl<'a> Ctx<'a> {
     /// iOS system gray (secondary label) #8E8E93
     fn ios_secondary_label(&self) -> Color {
         Color::from_rgb(0.56, 0.56, 0.58)
-    }
-
-    /// iOS dark mode background (OLED black)
-    fn ios_dark_bg(&self) -> Color {
-        Color::BLACK
-    }
-
-    /// iOS light mode grouped background #F2F2F7
-    fn ios_light_bg(&self) -> Color {
-        Color::from_rgb(0.95, 0.95, 0.97)
     }
 
     /// iOS dark mode list/form row background #1C1C1E

@@ -1631,7 +1631,7 @@ var body: some View {
         // produce semantic color variants, not fixed RGB
         fn check_semantic_foreground(node: &ViewNode) -> bool {
             for m in &node.modifiers {
-                if let Modifier::ForegroundColor(c) = m {
+                if let Modifier::ForegroundColor(_c) = m {
                     // Check if it's a semantic color (not a hardcoded RGB)
                     // Semantic colors in our IR are resolved at render time
                     // For now, just verify the modifier exists

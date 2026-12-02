@@ -2,12 +2,11 @@
 
 use iced::border;
 use iced::font::{Font, Weight};
-use iced::widget::{button, checkbox, container, progress_bar, text_input};
+use iced::widget::{button, checkbox, progress_bar, text_input};
 use iced::{Background, Border, Color, Theme};
 
 pub const LEFT_BG: Color = Color::from_rgb(43.0 / 255.0, 43.0 / 255.0, 44.0 / 255.0);
 pub const RIGHT_BG: Color = Color::from_rgb(82.0 / 255.0, 82.0 / 255.0, 84.0 / 255.0);
-pub const SURFACE_CARD: Color = Color::from_rgb(56.0 / 255.0, 56.0 / 255.0, 58.0 / 255.0);
 pub const INPUT_BG: Color = Color::from_rgb(32.0 / 255.0, 32.0 / 255.0, 34.0 / 255.0);
 pub const TEXT_PRIMARY: Color = Color::from_rgb(235.0 / 255.0, 235.0 / 255.0, 238.0 / 255.0);
 pub const TEXT_MUTED: Color = Color::from_rgb(168.0 / 255.0, 168.0 / 255.0, 173.0 / 255.0);
@@ -197,18 +196,6 @@ pub fn macos_progress_bar_style(_theme: &Theme) -> progress_bar::Style {
         background: Background::Color(PROGRESS_TRACK),
         bar: Background::Color(ACCENT_BLUE),
         border: border::rounded(999),
-    }
-}
-
-pub fn card_container_style(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(SURFACE_CARD)),
-        border: Border {
-            radius: 10.0.into(),
-            width: 1.0,
-            color: BORDER_SUBTLE,
-        },
-        ..container::Style::default()
     }
 }
 

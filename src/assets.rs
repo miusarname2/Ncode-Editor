@@ -63,15 +63,6 @@ pub const ICON_FILE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" vi
   <path d="M16.5 2 L16.5 7.5 L22 7.5" fill="none" stroke="#1A84FF" stroke-width="1.6" stroke-linejoin="round"/>
 </svg>"##;
 
-pub const ICON_GIT_REPO_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
-  <rect x="4" y="4" width="40" height="40" rx="10" fill="#1C2C42" stroke="#2D68B8" stroke-width="1.5"/>
-  <circle cx="17" cy="15" r="3.2" fill="none" stroke="#48A4FF" stroke-width="2.2"/>
-  <circle cx="17" cy="33" r="3.2" fill="none" stroke="#48A4FF" stroke-width="2.2"/>
-  <circle cx="31" cy="21" r="3.2" fill="none" stroke="#48A4FF" stroke-width="2.2"/>
-  <line x1="17" y1="18.2" x2="17" y2="29.8" stroke="#48A4FF" stroke-width="2.2" stroke-linecap="round"/>
-  <path d="M17 26 C17 22, 31 25, 31 24.2" fill="none" stroke="#48A4FF" stroke-width="2.2" stroke-linecap="round"/>
-</svg>"##;
-
 // Template outline icons (Apple/Xcode style in blue #1A84FF)
 pub const TEMPLATE_APP_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
   <rect x="3" y="3" width="30" height="30" rx="7" fill="none" stroke="#1A84FF" stroke-width="2"/>

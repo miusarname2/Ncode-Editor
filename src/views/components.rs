@@ -32,38 +32,6 @@ fn window_control_button<'a>(
         .into()
 }
 
-pub fn action_row<'a>(
-    icon_bytes: &'static [u8],
-    title: &'static str,
-    subtitle: &'static str,
-    on_press: Message,
-) -> Element<'a, Message> {
-    let icon = svg(svg::Handle::from_memory(icon_bytes))
-        .width(26)
-        .height(26);
-
-    let labels = column![
-        text(title)
-            .size(13.5)
-            .font(theme::semibold_font())
-            .color(theme::TEXT_PRIMARY),
-        text(subtitle).size(11.5).color(theme::TEXT_MUTED),
-    ]
-    .spacing(2);
-
-    let content = row![icon, labels]
-        .spacing(14)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-
-    button(content)
-        .width(Length::Fill)
-        .padding([6, 10])
-        .style(theme::action_row_style)
-        .on_press(on_press)
-        .into()
-}
-
 /// Reusable empty-state widget: icon (muted), bold title 13 px, muted subtitle 11.5 px,
 /// and an optional compact action button (secondary style, height 22).
 ///

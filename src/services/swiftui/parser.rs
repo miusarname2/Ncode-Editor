@@ -1826,4 +1826,89 @@ var body: some View {
             assert!(texts.contains(&expected.into()), "missing overlay '{expected}' in {texts:?}");
         }
     }
+
+    #[test]
+    fn hstack_foreach_has_three_children() {
+        let src = r#"
+struct ContentView: View {
+    var body: some View {
+        HStack {
+            ForEach(0..<3) { i in
+                Text("Item \(i)")
+            }
+        }
+    }
+}
+"#;
+        let r = parse(src);
+        assert!(
+            matches!(r.root.kind, ViewKind::HStack { .. }),
+            "expected HStack root, got {:?}",
+            r.root.kind
+        );
+        assert_eq!(r.root.children.len(), 1);
+        assert!(
+            matches!(r.root.children[0].kind, ViewKind::ForEach { count: 3 }),
+            "expected ForEach(count: 3) inside HStack, got {:?}",
+            r.root.children[0].kind
+        );
+        assert_eq!(
+            r.root.children[0].children.len(),
+            3,
+            "ForEach(0..<3) inside HStack must produce 3 children"
+        );
+    }
+
+    #[test]
+    fn parses_e_fixture_shapes_fills_and_hstack_foreach() {
+        let r = parse_fixture("e");
+
+        fn find_first<'a>(node: &'a ViewNode, pred: &dyn Fn(&ViewNode) -> bool) -> Option<&'a ViewNode> {
+            if pred(node) {
+                return Some(node);
+            }
+            node.children.iter().find_map(|c| find_first(c, pred))
+        }
+
+        let hstack_with_foreach = find_first(&r.root, &|n| {
+            matches!(n.kind, ViewKind::HStack { .. })
+                && n.children.iter().any(|c| matches!(c.kind, ViewKind::ForEach { .. }))
+        })
+        .expect("e fixture should contain HStack with ForEach");
+
+        let foreach_node = hstack_with_foreach
+            .children
+            .iter()
+            .find(|c| matches!(c.kind, ViewKind::ForEach { .. }))
+            .unwrap();
+        assert_eq!(foreach_node.children.len(), 3, "ForEach(0..<3) should expand to 3 ZStacks");
+        assert!(matches!(foreach_node.children[0].kind, ViewKind::ZStack { .. }));
+
+        let circle = find_first(&r.root, &|n| matches!(n.kind, ViewKind::Circle))
+            .expect("e fixture should contain Circle");
+        assert!(circle.modifiers.iter().any(|m| {
+            matches!(m, Modifier::Fill(c) if (c.a - 0.12).abs() < 0.01 && c.b > 0.9)
+        }), "Circle should have blue 0.12 Fill: {:?}", circle.modifiers);
+        assert!(circle.modifiers.iter().any(|m| {
+            matches!(m, Modifier::Frame { width: Some(w), height: Some(h), .. } if (*w - 44.0).abs() < 0.01 && (*h - 44.0).abs() < 0.01)
+        }), "Circle should have 44x44 Frame: {:?}", circle.modifiers);
+
+        let capsule = find_first(&r.root, &|n| matches!(n.kind, ViewKind::Capsule))
+            .expect("e fixture should contain Capsule");
+        assert!(capsule.modifiers.iter().any(|m| {
+            matches!(m, Modifier::Fill(c) if (c.a - 0.2).abs() < 0.01 && c.g > 0.7)
+        }), "Capsule should have green 0.2 Fill: {:?}", capsule.modifiers);
+        assert!(capsule.modifiers.iter().any(|m| {
+            matches!(m, Modifier::Frame { width: Some(w), height: Some(h), .. } if (*w - 90.0).abs() < 0.01 && (*h - 28.0).abs() < 0.01)
+        }), "Capsule should have 90x28 Frame: {:?}", capsule.modifiers);
+
+        let rrect = find_first(&r.root, &|n| matches!(n.kind, ViewKind::RoundedRectangle { .. }))
+            .expect("e fixture should contain RoundedRectangle");
+        assert!(rrect.modifiers.iter().any(|m| {
+            matches!(m, Modifier::Fill(c) if (c.a - 0.12).abs() < 0.01 && c.b > 0.9)
+        }), "RoundedRectangle should have blue 0.12 Fill: {:?}", rrect.modifiers);
+        assert!(rrect.modifiers.iter().any(|m| {
+            matches!(m, Modifier::Frame { width: Some(w), height: Some(h), .. } if (*w - 120.0).abs() < 0.01 && (*h - 60.0).abs() < 0.01)
+        }), "RoundedRectangle should have 120x60 Frame: {:?}", rrect.modifiers);
+    }
 }

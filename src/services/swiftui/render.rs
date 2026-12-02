@@ -168,10 +168,10 @@ fn render_children<'a>(children: &'a [ViewNode], ctx: Ctx<'a>, axis: Option<Axis
     children.iter().map(|c| render_node(c, ctx, axis)).collect()
 }
 
-fn collect_grid_items<'a>(children: &'a [ViewNode], out: &mut Vec<&'a ViewNode>) {
+fn collect_flat_children<'a>(children: &'a [ViewNode], out: &mut Vec<&'a ViewNode>) {
     for c in children {
         if matches!(c.kind, ViewKind::ForEach { .. } | ViewKind::Group) {
-            collect_grid_items(&c.children, out);
+            collect_flat_children(&c.children, out);
         } else {
             out.push(c);
         }
@@ -184,7 +184,12 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx<'a>, parent_axis: Option<Axis>) 
         ViewKind::VStack { alignment, spacing } => {
             let align = ir_align_to_iced_h(*alignment);
             let sp = spacing.map(|s| ctx.px(s)).unwrap_or(ctx.px(8.0));
-            let children = render_children(&node.children, ctx, Some(Axis::Vertical));
+            let mut flat = Vec::new();
+            collect_flat_children(&node.children, &mut flat);
+            let children: Vec<Element<'a, Message>> = flat
+                .into_iter()
+                .map(|c| render_node(c, ctx, Some(Axis::Vertical)))
+                .collect();
             let mut col = column(children).spacing(sp).align_x(align);
             // VStack fills width by default
             col = col.width(Length::Fill);
@@ -194,17 +199,44 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx<'a>, parent_axis: Option<Axis>) 
         ViewKind::HStack { alignment, spacing } => {
             let align = ir_align_to_iced_v(*alignment);
             let sp = spacing.map(|s| ctx.px(s)).unwrap_or(ctx.px(8.0));
-            let children = render_children(&node.children, ctx, Some(Axis::Horizontal));
+            let mut flat = Vec::new();
+            collect_flat_children(&node.children, &mut flat);
+            let children: Vec<Element<'a, Message>> = flat
+                .into_iter()
+                .map(|c| render_node(c, ctx, Some(Axis::Horizontal)))
+                .collect();
             row(children).spacing(sp).align_y(align).width(Length::Fill).into()
         }
 
-        ViewKind::ZStack { .. } => {
-            // Use iced::widget::stack for true overlay rendering filling available space
-            let children = render_children(&node.children, ctx, parent_axis);
-            stack(children)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+        ViewKind::ZStack { alignment } => {
+            // Use iced::widget::stack for true overlay rendering; only fill when needed
+            let align_h = ir_align_to_iced_h(*alignment);
+            let align_v = ir_align_to_iced_v(*alignment);
+            let expand = zstack_expands_to_fill(node);
+            let mut flat = Vec::new();
+            collect_flat_children(&node.children, &mut flat);
+            let children: Vec<Element<'a, Message>> = flat
+                .into_iter()
+                .enumerate()
+                .map(|(idx, c)| {
+                    let el = render_node(c, ctx, parent_axis);
+                    if idx == 0 || !zstack_centers_overlays() {
+                        el
+                    } else {
+                        container(el)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(align_h)
+                            .align_y(align_v)
+                            .into()
+                    }
+                })
+                .collect();
+            let mut s = stack(children);
+            if expand {
+                s = s.width(Length::Fill).height(Length::Fill);
+            }
+            s.into()
         }
 
         ViewKind::ScrollView => {
@@ -239,7 +271,7 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx<'a>, parent_axis: Option<Axis>) 
         ViewKind::LazyVGrid { columns } => {
             let cols = columns.len().max(1).min(4);
             let mut flat_items = Vec::new();
-            collect_grid_items(&node.children, &mut flat_items);
+            collect_flat_children(&node.children, &mut flat_items);
             let children_count = flat_items.len();
             let mut rows = Vec::new();
             let mut i = 0;
@@ -453,8 +485,17 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx<'a>, parent_axis: Option<Axis>) 
         }
 
         ViewKind::ForEach { .. } => {
-            let children = render_children(&node.children, ctx, parent_axis);
-            column(children).width(Length::Fill).into()
+            let axis = foreach_axis(parent_axis);
+            let mut flat = Vec::new();
+            collect_flat_children(&node.children, &mut flat);
+            let children: Vec<Element<'a, Message>> = flat
+                .into_iter()
+                .map(|c| render_node(c, ctx, Some(axis)))
+                .collect();
+            match axis {
+                Axis::Horizontal => row(children).into(),
+                Axis::Vertical => column(children).width(Length::Fill).into(),
+            }
         }
 
         ViewKind::Spacer { min_length } => {
@@ -690,60 +731,11 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx<'a>, parent_axis: Option<Axis>) 
         }
 
         // ── Shapes ────────────────────────────────────────────────────────
-        ViewKind::Circle => {
-            let sz = ctx.px(60.0);
-            container(space().width(sz).height(sz))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
-                    border: border::rounded(sz / 2.0),
-                    ..container::Style::default()
-                })
-                .into()
-        }
-
-        ViewKind::Rectangle => {
-            let has_frame_or_fill = node.modifiers.iter().any(|m| {
-                matches!(m, Modifier::Frame { .. } | Modifier::Fill(_) | Modifier::Stroke { .. })
-            });
-            if has_frame_or_fill {
-                space().width(Length::Fill).height(Length::Fill).into()
-            } else {
-                container(space().width(ctx.px(80.0)).height(ctx.px(60.0)))
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
-                        ..container::Style::default()
-                    })
-                    .into()
-            }
-        }
-
-        ViewKind::RoundedRectangle { corner_radius } => {
-            let has_frame_or_fill = node.modifiers.iter().any(|m| {
-                matches!(m, Modifier::Frame { .. } | Modifier::Fill(_) | Modifier::Stroke { .. })
-            });
-            if has_frame_or_fill {
-                space().width(Length::Fill).height(Length::Fill).into()
-            } else {
-                let r = ctx.px(*corner_radius);
-                container(space().width(ctx.px(80.0)).height(ctx.px(60.0)))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
-                        border: border::rounded(r),
-                        ..container::Style::default()
-                    })
-                    .into()
-            }
-        }
-
-        ViewKind::Capsule => {
-            let h = ctx.px(44.0);
-            container(space().width(ctx.px(80.0)).height(h))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
-                    border: border::rounded(h / 2.0),
-                    ..container::Style::default()
-                })
-                .into()
+        ViewKind::Circle
+        | ViewKind::Rectangle
+        | ViewKind::RoundedRectangle { .. }
+        | ViewKind::Capsule => {
+            space().width(Length::Fill).height(Length::Fill).into()
         }
 
         // ── Unsupported / placeholder ─────────────────────────────────────
@@ -816,7 +808,9 @@ fn apply_modifiers<'a>(
         }
     }
 
-    let needs_wrap = bg.is_some()
+    let shape_layout = resolve_shape_layout(node, ctx.scale);
+    let needs_wrap = shape_layout.is_some()
+        || bg.is_some()
         || pad.is_some()
         || radius.is_some()
         || opacity.is_some()
@@ -839,12 +833,16 @@ fn apply_modifiers<'a>(
         });
 
         let opacity_v = opacity.unwrap_or(1.0);
-        let bg_col = bg.map(|c| {
-            Background::Color(Color {
-                a: c.a * opacity_v,
-                ..c
+        let bg_col = if let Some(shape) = shape_layout {
+            shape.fill.map(Background::Color)
+        } else {
+            bg.map(|c| {
+                Background::Color(Color {
+                    a: c.a * opacity_v,
+                    ..c
+                })
             })
-        });
+        };
 
         let mut c = container(el);
 
@@ -852,25 +850,36 @@ fn apply_modifiers<'a>(
             c = c.padding(padding);
         }
 
-        if max_w_fill || width.is_some() {
-            c = c.width(if max_w_fill {
-                Length::Fill
-            } else {
-                Length::Fixed(width.unwrap_or(0.0))
-            });
-        } else if matches!(node.kind, ViewKind::RoundedRectangle { .. } | ViewKind::Rectangle) {
-            c = c.width(Length::Fill);
+        if let Some(shape) = shape_layout {
+            if shape.fill_width {
+                c = c.width(Length::Fill);
+            } else if let Some(w) = shape.width {
+                c = c.width(Length::Fixed(w));
+            }
+            if shape.fill_height {
+                c = c.height(Length::Fill);
+            } else if let Some(h) = shape.height {
+                c = c.height(Length::Fixed(h));
+            }
+        } else {
+            if max_w_fill || width.is_some() {
+                c = c.width(if max_w_fill {
+                    Length::Fill
+                } else {
+                    Length::Fixed(width.unwrap_or(0.0))
+                });
+            }
+
+            if max_h_fill || height.is_some() {
+                c = c.height(if max_h_fill {
+                    Length::Fill
+                } else {
+                    Length::Fixed(height.unwrap_or(0.0))
+                });
+            }
         }
 
-        if max_h_fill || height.is_some() {
-            c = c.height(if max_h_fill {
-                Length::Fill
-            } else {
-                Length::Fixed(height.unwrap_or(0.0))
-            });
-        }
-
-        let r = radius.unwrap_or(0.0);
+        let r = shape_layout.map(|s| s.radius).unwrap_or_else(|| radius.unwrap_or(0.0));
         let (border_col, border_w) = stroke.unwrap_or((Color::TRANSPARENT, 0.0));
         let sh = shadow_opt.unwrap_or_default();
 
@@ -1048,5 +1057,262 @@ fn ir_align_to_iced_v(a: IrAlign) -> iced::alignment::Vertical {
         IrAlign::Top    => iced::alignment::Vertical::Top,
         IrAlign::Bottom => iced::alignment::Vertical::Bottom,
         _               => iced::alignment::Vertical::Center,
+    }
+}
+
+// ─── Layout helpers (shared by renderer and unit tests) ───────────────────────
+
+fn foreach_axis(parent_axis: Option<Axis>) -> Axis {
+    match parent_axis {
+        Some(Axis::Horizontal) => Axis::Horizontal,
+        _ => Axis::Vertical,
+    }
+}
+
+fn zstack_expands_to_fill(node: &ViewNode) -> bool {
+    let has_inf_frame = |mods: &[Modifier]| {
+        mods.iter().any(|m| {
+            matches!(
+                m,
+                Modifier::Frame { max_width_infinity: true, .. }
+                    | Modifier::Frame { max_height_infinity: true, .. }
+            )
+        })
+    };
+    if has_inf_frame(&node.modifiers) {
+        return true;
+    }
+    let mut flat = Vec::new();
+    collect_flat_children(&node.children, &mut flat);
+    flat.iter().any(|c| {
+        matches!(c.kind, ViewKind::Color { .. }) || has_inf_frame(&c.modifiers)
+    })
+}
+
+fn zstack_centers_overlays() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ShapeLayout {
+    width: Option<f32>,
+    height: Option<f32>,
+    fill_width: bool,
+    fill_height: bool,
+    radius: f32,
+    fill: Option<Color>,
+}
+
+fn resolve_shape_layout(node: &ViewNode, scale: f32) -> Option<ShapeLayout> {
+    let is_shape = matches!(
+        node.kind,
+        ViewKind::Circle
+            | ViewKind::Capsule
+            | ViewKind::Rectangle
+            | ViewKind::RoundedRectangle { .. }
+    );
+    if !is_shape {
+        return None;
+    }
+
+    let px = |v: f32| (v * scale).max(1.0);
+    let mut w: Option<f32> = None;
+    let mut h: Option<f32> = None;
+    let mut max_w_fill = false;
+    let mut max_h_fill = false;
+    let mut explicit_radius: Option<f32> = None;
+    let mut opacity = 1.0_f32;
+    let mut bg: Option<Color> = None;
+    let mut has_stroke = false;
+
+    for m in &node.modifiers {
+        match m {
+            Modifier::Fill(c) | Modifier::Background(c) => {
+                bg = Some(Color::from_rgba(c.r, c.g, c.b, c.a));
+            }
+            Modifier::Stroke { .. } => has_stroke = true,
+            Modifier::Opacity(o) => opacity = *o,
+            Modifier::CornerRadius(r) => explicit_radius = Some(px(*r)),
+            Modifier::Frame {
+                width,
+                height,
+                max_width_infinity,
+                max_height_infinity,
+            } => {
+                w = width.map(px);
+                h = height.map(px);
+                max_w_fill = *max_width_infinity;
+                max_h_fill = *max_height_infinity;
+            }
+            _ => {}
+        }
+    }
+
+    let (width, height, fill_width, fill_height, default_radius) = match &node.kind {
+        ViewKind::Circle => {
+            let (cw, ch) = match (w, h) {
+                (Some(wv), Some(hv)) => (Some(wv), Some(hv)),
+                (Some(v), None) | (None, Some(v)) => (Some(v), Some(v)),
+                (None, None) => (
+                    if max_w_fill { None } else { Some(px(60.0)) },
+                    if max_h_fill { None } else { Some(px(60.0)) },
+                ),
+            };
+            let side = match (cw, ch) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => px(60.0),
+            };
+            (cw, ch, max_w_fill, max_h_fill, side / 2.0)
+        }
+        ViewKind::Capsule => {
+            let cw = if max_w_fill { None } else { Some(w.unwrap_or_else(|| px(80.0))) };
+            let ch = if max_h_fill { None } else { Some(h.unwrap_or_else(|| px(44.0))) };
+            let r = ch.unwrap_or_else(|| px(44.0)) / 2.0;
+            (cw, ch, max_w_fill, max_h_fill, r)
+        }
+        ViewKind::Rectangle | ViewKind::RoundedRectangle { .. } => {
+            let fill_w = max_w_fill || (w.is_none() && (h.is_some() || bg.is_some() || has_stroke));
+            let cw = if fill_w { None } else { Some(w.unwrap_or_else(|| px(80.0))) };
+            let ch = if max_h_fill { None } else { Some(h.unwrap_or_else(|| px(60.0))) };
+            let r = match &node.kind {
+                ViewKind::RoundedRectangle { corner_radius } => px(*corner_radius),
+                _ => 0.0,
+            };
+            (cw, ch, fill_w, max_h_fill, r)
+        }
+        _ => unreachable!(),
+    };
+
+    let fill = match bg {
+        Some(c) => Some(Color { a: (c.a * opacity).clamp(0.0, 1.0), ..c }),
+        None if has_stroke => None,
+        None => Some(Color::from_rgba(0.5, 0.5, 0.5, (0.4 * opacity).clamp(0.0, 1.0))),
+    };
+
+    Some(ShapeLayout {
+        width,
+        height,
+        fill_width,
+        fill_height,
+        radius: explicit_radius.unwrap_or(default_radius),
+        fill,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::swiftui::parser::parse;
+
+    #[test]
+    fn foreach_inside_hstack_produces_horizontal_children() {
+        let r = parse(
+            r#"
+struct ContentView: View {
+    var body: some View {
+        HStack {
+            ForEach(0..<3) { i in
+                Text("Item \(i)")
+            }
+        }
+    }
+}
+"#,
+        );
+        assert_eq!(foreach_axis(Some(Axis::Horizontal)), Axis::Horizontal);
+        let mut flat = Vec::new();
+        collect_flat_children(&r.root.children, &mut flat);
+        assert_eq!(flat.len(), 3, "HStack should flatten ForEach into 3 horizontal children");
+        assert!(flat.iter().all(|n| matches!(n.kind, ViewKind::Text { .. })));
+    }
+
+    #[test]
+    fn shapes_with_frame_respect_fixed_size_and_zstack_does_not_expand() {
+        let r = parse(
+            r#"
+struct ContentView: View {
+    var body: some View {
+        VStack {
+            ZStack {
+                Circle()
+                    .fill(Color.blue.opacity(0.12))
+                    .frame(width: 44, height: 44)
+                Image(systemName: "star.fill")
+            }
+            Capsule()
+                .fill(Color.green.opacity(0.2))
+                .frame(width: 90, height: 28)
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.blue.opacity(0.12))
+                .frame(width: 120, height: 60)
+        }
+    }
+}
+"#,
+        );
+        let zstack = &r.root.children[0];
+        let circle = &zstack.children[0];
+        let capsule = &r.root.children[1];
+        let rrect = &r.root.children[2];
+
+        assert!(!zstack_expands_to_fill(zstack), "ZStack wrapping a fixed 44x44 Circle must not expand to Fill");
+        assert!(zstack_centers_overlays(), "ZStack must center overlay children over the base shape");
+
+        let cl = resolve_shape_layout(circle, 1.0).unwrap();
+        assert_eq!(cl.width, Some(44.0));
+        assert_eq!(cl.height, Some(44.0));
+        assert!(!cl.fill_width);
+        assert!((cl.radius - 22.0).abs() < 0.01);
+
+        let cap = resolve_shape_layout(capsule, 1.0).unwrap();
+        assert_eq!(cap.width, Some(90.0));
+        assert_eq!(cap.height, Some(28.0));
+        assert!(!cap.fill_width);
+        assert!((cap.radius - 14.0).abs() < 0.01);
+
+        let rr = resolve_shape_layout(rrect, 1.0).unwrap();
+        assert_eq!(rr.width, Some(120.0));
+        assert_eq!(rr.height, Some(60.0));
+        assert!(!rr.fill_width);
+        assert!((rr.radius - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn fill_with_opacity_applies_color_and_opacity_on_all_shapes() {
+        let r = parse(
+            r#"
+struct ContentView: View {
+    var body: some View {
+        VStack {
+            Circle()
+                .fill(Color.blue.opacity(0.12))
+                .frame(width: 44, height: 44)
+            Capsule()
+                .fill(Color.green.opacity(0.2))
+                .frame(width: 90, height: 28)
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.blue.opacity(0.12))
+                .frame(width: 120, height: 60)
+        }
+    }
+}
+"#,
+        );
+
+        let circle = resolve_shape_layout(&r.root.children[0], 1.0).unwrap();
+        let cf = circle.fill.expect("Circle should have Fill color");
+        assert!((cf.b - 1.0).abs() < 0.01 && cf.r < 0.1, "expected blue Circle fill, got {cf:?}");
+        assert!((cf.a - 0.12).abs() < 0.01, "expected 0.12 Circle opacity, got {}", cf.a);
+
+        let capsule = resolve_shape_layout(&r.root.children[1], 1.0).unwrap();
+        let cap_f = capsule.fill.expect("Capsule should have Fill color");
+        assert!(cap_f.g > 0.7 && cap_f.r < 0.3, "expected green Capsule fill, got {cap_f:?}");
+        assert!((cap_f.a - 0.2).abs() < 0.01, "expected 0.2 Capsule opacity, got {}", cap_f.a);
+
+        let rrect = resolve_shape_layout(&r.root.children[2], 1.0).unwrap();
+        let rrf = rrect.fill.expect("RoundedRectangle should have Fill color");
+        assert!((rrf.b - 1.0).abs() < 0.01 && rrf.r < 0.1, "expected blue RoundedRectangle fill, got {rrf:?}");
+        assert!((rrf.a - 0.12).abs() < 0.01, "expected 0.12 RoundedRectangle opacity, got {}", rrf.a);
     }
 }

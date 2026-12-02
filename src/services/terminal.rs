@@ -183,7 +183,14 @@ pub fn detect_run_command(
     if root.join("main.py").exists() {
         return "python main.py".into();
     }
-    "Write-Output 'No runnable manifest (Cargo.toml, package.json, Package.swift) found.'".into()
+    #[cfg(target_os = "windows")]
+    {
+        "Write-Output 'No runnable manifest (Cargo.toml, package.json, Package.swift) found.'".into()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "echo 'No runnable manifest (Cargo.toml, package.json, Package.swift) found.'".into()
+    }
 }
 
 /// Quick check whether `package.json` at `root` lists a given script name.

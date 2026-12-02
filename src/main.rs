@@ -10,6 +10,18 @@ mod views;
 use iced::{window, Color, Size, Theme};
 
 fn main() -> iced::Result {
+    // On Linux (especially VMs or X11 without DRI3 / float16 shader support), wgpu can
+    // panic during shader module validation (`SHADER_FLOAT16_IN_FLOAT32`). Default to
+    // iced's CPU `tiny-skia` backend unless the user explicitly overrides `ICED_BACKEND`.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("ICED_BACKEND").is_none() {
+        // SAFETY: called at process startup before spawning threads or initializing iced.
+        unsafe {
+            std::env::set_var("ICED_BACKEND", "tiny-skia");
+        }
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut window_settings = window::Settings {
         size: Size::new(960.0, 600.0),
         min_size: Some(Size::new(800.0, 480.0)),

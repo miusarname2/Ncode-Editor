@@ -1,8 +1,7 @@
 //! Application state, messages, update logic, and view routing.
 
 use crate::services::project_gen::{create_project_on_disk, NewProjectConfig};
-use crate::services::{dialogs, git, terminal};
-use crate::services::project_kind;
+use crate::services::{devices, dialogs, git, project_kind, swiftui, terminal};
 use crate::templates::PlatformTab;
 use crate::views::ide::workspace;
 use crate::views::{clone_dialog, project_wizard, welcome};
@@ -231,6 +230,22 @@ pub enum ContextAction {
     SaveFile,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuKind {
+    App,
+    File,
+    Edit,
+    View,
+    Find,
+    Navigate,
+    Editor,
+    Product,
+    Debug,
+    Integrate,
+    Window,
+    Help,
+}
+
 pub struct FileBuffer {
     pub content: text_editor::Content,
     pub is_dirty: bool,
@@ -426,6 +441,13 @@ pub struct IdeState {
     pub pbx_settings: Option<terminal::PbxSettings>,
     // Detected project kind (populated on open).
     pub project_kind: Option<project_kind::ProjectDetection>,
+    // IntelliJ/Android Studio-style expandable menu bar
+    pub menu_bar_expanded: bool,
+    pub open_menu: Option<MenuKind>,
+    // Device selector & live SwiftUI preview
+    pub selected_device_idx: usize,
+    pub device_picker_open: bool,
+    pub swiftui_preview: Option<swiftui::ir::ParseResult>,
 }
 
 impl IdeState {
@@ -486,6 +508,11 @@ impl IdeState {
         let detected_kind = project_path
             .as_deref()
             .map(project_kind::detect_project_kind);
+        let swiftui_preview = if canvas_visible || current_extension == "swift" {
+            Some(swiftui::parser::parse(&loaded_code))
+        } else {
+            None
+        };
 
         Self {
             project_name: project_name.to_string(),
@@ -557,6 +584,11 @@ impl IdeState {
             build_issues: Vec::new(),
             pbx_settings,
             project_kind: detected_kind,
+            menu_bar_expanded: false,
+            open_menu: None,
+            selected_device_idx: devices::DEFAULT_PROFILE_IDX,
+            device_picker_open: false,
+            swiftui_preview,
         }
     }
 
@@ -660,6 +692,16 @@ impl IdeState {
         self.context_menu = None;
         if self.in_file_find_open {
             self.recompute_in_file_matches();
+        }
+        self.refresh_swiftui_preview();
+    }
+
+    pub fn refresh_swiftui_preview(&mut self) {
+        if self.canvas_visible || self.current_extension == "swift" {
+            let code = self.active_content().text();
+            self.swiftui_preview = Some(swiftui::parser::parse(&code));
+        } else {
+            self.swiftui_preview = None;
         }
     }
 
@@ -1071,6 +1113,7 @@ impl IdeState {
         }
         self.editor_content = text_editor::Content::with_text(&fallback);
         self.has_unsaved_changes = false;
+        self.refresh_swiftui_preview();
     }
 }
 
@@ -1412,6 +1455,18 @@ pub enum Message {
     SwiftCheckFinished(crate::services::swift_env::SwiftStatus),
     SwiftInstallDismissed,
     SwiftInstallOpenWebsite,
+    // Expandable top menu bar
+    IdeToggleMenuBar,
+    IdeOpenMenu(MenuKind),
+    IdeHoverMenu(MenuKind),
+    IdeCloseMenu,
+    IdeMenuPick(Box<Message>),
+    // Device picker & edit undo/redo
+    IdeToggleDevicePicker,
+    IdeSelectDevice(usize),
+    IdeCloseDevicePicker,
+    IdeUndo,
+    IdeRedo,
 }
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -1735,6 +1790,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::IdeToggleCanvas => {
             state.ide.canvas_visible = !state.ide.canvas_visible;
             state.ide.canvas_user_hidden = !state.ide.canvas_visible;
+            if state.ide.canvas_visible {
+                state.ide.refresh_swiftui_preview();
+            }
         }
         Message::IdeStartDragSplitter(kind) => {
             IS_DRAGGING_SPLITTER.store(true, Ordering::Relaxed);
@@ -1801,6 +1859,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                                 let changed = if shift { buf.redo() } else { buf.undo() };
                                 if changed {
                                     state.ide.sync_dirty_flag();
+                                    state.ide.refresh_swiftui_preview();
                                 }
                             }
                         }
@@ -1810,16 +1869,19 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                                 && buf.redo()
                             {
                                 state.ide.sync_dirty_flag();
+                                state.ide.refresh_swiftui_preview();
                             }
                         }
                         keyboard::Key::Character("/") => {
                             if state.ide.active_readonly_reason().is_none() {
                                 state.ide.toggle_comment_current();
+                                state.ide.refresh_swiftui_preview();
                             }
                         }
                         keyboard::Key::Character("d") | keyboard::Key::Character("D") => {
                             if state.ide.active_readonly_reason().is_none() {
                                 state.ide.duplicate_selection_or_line();
+                                state.ide.refresh_swiftui_preview();
                             }
                         }
                         keyboard::Key::Character("b") | keyboard::Key::Character("B") => {
@@ -1852,6 +1914,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 } else {
                     match key.as_ref() {
                         keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                            if state.ide.open_menu.is_some() {
+                                state.ide.open_menu = None;
+                            } else {
+                                state.ide.menu_bar_expanded = false;
+                            }
+                            state.ide.device_picker_open = false;
                             state.ide.context_menu = None;
                             state.ide.in_file_find_open = false;
                             state.ide.goto_line_open = false;
@@ -1966,6 +2034,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     state.ide.save_current_file();
                 }
             }
+            state.ide.refresh_swiftui_preview();
         }
         Message::IdeClipboardPaste(Some(clip)) => {
             if state.ide.active_readonly_reason().is_none() {
@@ -1979,6 +2048,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     text_editor::Edit::Paste(Arc::new(clip)),
                 ));
                 state.ide.has_unsaved_changes = true;
+                state.ide.refresh_swiftui_preview();
             }
         }
         Message::IdeClipboardPaste(None) => {}
@@ -2343,6 +2413,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             if let text_editor::Action::Edit(text_editor::Edit::Enter) = action {
                 state.ide.handle_auto_indent_enter();
                 state.ide.build_status = "Edited".into();
+                state.ide.refresh_swiftui_preview();
                 return Task::none();
             }
 
@@ -2367,6 +2438,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     content.perform(text_editor::Action::Move(text_editor::Motion::Left));
                     state.ide.has_unsaved_changes = true;
                     state.ide.build_status = "Edited".into();
+                    state.ide.refresh_swiftui_preview();
                     return Task::none();
                 }
             }
@@ -2384,6 +2456,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
                 state.ide.has_unsaved_changes = true;
                 state.ide.build_status = "Edited".into();
+                state.ide.refresh_swiftui_preview();
                 return Task::none();
             }
 
@@ -2424,6 +2497,65 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::SwiftInstallOpenWebsite => {
             state.swift_modal_dismissed = true;
             crate::services::swift_env::open_swift_install_page();
+        }
+        Message::IdeToggleMenuBar => {
+            state.ide.menu_bar_expanded = !state.ide.menu_bar_expanded;
+            if !state.ide.menu_bar_expanded {
+                state.ide.open_menu = None;
+            }
+        }
+        Message::IdeOpenMenu(kind) => {
+            if state.ide.open_menu == Some(kind) {
+                state.ide.open_menu = None;
+            } else {
+                state.ide.open_menu = Some(kind);
+            }
+        }
+        Message::IdeHoverMenu(kind) => {
+            if state.ide.open_menu.is_some() {
+                state.ide.open_menu = Some(kind);
+            }
+        }
+        Message::IdeCloseMenu => {
+            state.ide.open_menu = None;
+        }
+        Message::IdeMenuPick(inner) => {
+            state.ide.open_menu = None;
+            state.ide.menu_bar_expanded = false;
+            return update(state, *inner);
+        }
+        Message::IdeToggleDevicePicker => {
+            state.ide.device_picker_open = !state.ide.device_picker_open;
+            if state.ide.device_picker_open {
+                state.ide.open_menu = None;
+                state.ide.context_menu = None;
+            }
+        }
+        Message::IdeSelectDevice(idx) => {
+            let max_idx = devices::PROFILES.len().saturating_sub(1);
+            state.ide.selected_device_idx = idx.min(max_idx);
+            state.ide.device_picker_open = false;
+        }
+        Message::IdeCloseDevicePicker => {
+            state.ide.device_picker_open = false;
+        }
+        Message::IdeUndo => {
+            if let Some(ref p) = state.ide.selected_path.clone()
+                && let Some(buf) = state.ide.buffers.get_mut(p)
+                && buf.undo()
+            {
+                state.ide.sync_dirty_flag();
+                state.ide.refresh_swiftui_preview();
+            }
+        }
+        Message::IdeRedo => {
+            if let Some(ref p) = state.ide.selected_path.clone()
+                && let Some(buf) = state.ide.buffers.get_mut(p)
+                && buf.redo()
+            {
+                state.ide.sync_dirty_flag();
+                state.ide.refresh_swiftui_preview();
+            }
         }
     }
 

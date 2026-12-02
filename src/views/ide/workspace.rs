@@ -24,11 +24,12 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector
 use std::path::PathBuf;
 
 const TOP_BAR_BG: Color = Color::from_rgba(34.0 / 255.0, 36.0 / 255.0, 40.0 / 255.0, 0.94);
+const SIDEBAR_TRANSLUCENT_BG: Color = Color::from_rgba(22.0 / 255.0, 26.0 / 255.0, 36.0 / 255.0, 0.78);
 const EDITOR_BG: Color = Color::from_rgb(28.0 / 255.0, 28.0 / 255.0, 31.0 / 255.0);
 const GUTTER_BG: Color = Color::from_rgb(31.0 / 255.0, 31.0 / 255.0, 34.0 / 255.0);
 const CANVAS_BG: Color = Color::from_rgb(52.0 / 255.0, 55.0 / 255.0, 60.0 / 255.0);
 const SETTINGS_BG: Color = Color::from_rgb(28.0 / 255.0, 28.0 / 255.0, 30.0 / 255.0);
-const XCODE_BLUE_SELECT: Color = Color::from_rgb(10.0 / 255.0, 108.0 / 255.0, 232.0 / 255.0);
+pub(super) const XCODE_BLUE_SELECT: Color = Color::from_rgb(10.0 / 255.0, 108.0 / 255.0, 232.0 / 255.0);
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let top_toolbar = view_top_toolbar(state);
@@ -44,7 +45,14 @@ pub fn view(state: &State) -> Element<'_, Message> {
         workspace_row = workspace_row.push(view_right_inspector(state));
     }
 
-    let content = column![top_toolbar, workspace_row].height(Length::Fill);
+    let mut content_col = column![];
+    if state.ide.menu_bar_expanded {
+        content_col = content_col.push(crate::views::ide::menu_bar::view_menu_strip(state));
+    }
+    let content = content_col
+        .push(top_toolbar)
+        .push(workspace_row)
+        .height(Length::Fill);
 
     let base = container(content)
         .width(Length::Fill)
@@ -61,6 +69,12 @@ pub fn view(state: &State) -> Element<'_, Message> {
         });
 
     let mut root_stack = stack![base];
+    if state.ide.menu_bar_expanded && state.ide.open_menu.is_some() {
+        root_stack = root_stack.push(crate::views::ide::menu_bar::view_menu_dropdown(state));
+    }
+    if state.ide.device_picker_open {
+        root_stack = root_stack.push(view_device_picker_overlay(state));
+    }
     if let Some(menu_pos) = state.ide.context_menu {
         root_stack = root_stack.push(view_context_menu_overlay(state, menu_pos));
     }
@@ -97,13 +111,64 @@ fn vertical_splitter<'a>(kind: SplitterKind) -> Element<'a, Message> {
     .into()
 }
 
+/// 4-bar hamburger menu toggle (IntelliJ IDEA / Android Studio New UI style).
+pub(super) fn hamburger_menu_btn(expanded: bool) -> Element<'static, Message> {
+    button(
+        center(
+            svg(svg::Handle::from_memory(assets::ICON_HAMBURGER_4_SVG))
+                .width(14)
+                .height(14)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(if expanded {
+                        Color::WHITE
+                    } else {
+                        theme::TEXT_PRIMARY
+                    }),
+                }),
+        )
+        .width(28)
+        .height(24),
+    )
+    .padding(0)
+    .style(move |_theme, status| {
+        let bg = if expanded {
+            Some(Background::Color(Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.24)))
+        } else {
+            match status {
+                button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
+                button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+                _ => None,
+            }
+        };
+        let border_color = if expanded {
+            Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.45)
+        } else {
+            Color::TRANSPARENT
+        };
+        button::Style {
+            background: bg,
+            text_color: theme::TEXT_PRIMARY,
+            border: Border {
+                radius: 6.0.into(),
+                width: if expanded { 1.0 } else { 0.0 },
+                color: border_color,
+            },
+            ..button::Style::default()
+        }
+    })
+    .on_press(Message::IdeToggleMenuBar)
+    .into()
+}
+
 fn view_top_toolbar(state: &State) -> Element<'_, Message> {
-    // ── Left group ─────────────────────────────────────────────────────────
+    let menu_expanded = state.ide.menu_bar_expanded;
+
+    // ── Left group: [Hamburger] [Sidebar] [Back] ───────────────────────────
     let sidebar_toggle_btn = button(
         center(
             svg(svg::Handle::from_memory(assets::ICON_SIDEBAR_TOGGLE_SVG))
-                .width(16)
-                .height(14)
+                .width(15)
+                .height(13)
                 .style(move |_theme, _status| svg::Style {
                     color: Some(if state.ide.sidebar_visible {
                         theme::TEXT_PRIMARY
@@ -113,7 +178,7 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
                 }),
         )
         .width(26)
-        .height(22),
+        .height(24),
     )
     .padding(0)
     .style(theme::action_row_style)
@@ -128,64 +193,27 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
                     color: Some(theme::TEXT_MUTED),
                 }),
         )
-        .width(20)
-        .height(22),
+        .width(22)
+        .height(24),
     )
     .padding(0)
     .style(theme::action_row_style)
     .on_press(Message::IdeBackToWelcome);
 
-    let stop_btn = button(
-        center(
-            svg(svg::Handle::from_memory(assets::ICON_STOP_SVG))
-                .width(10)
-                .height(10)
-                .style(move |_theme, _status| svg::Style {
-                    color: Some(if state.ide.is_running {
-                        Color::from_rgb(235.0 / 255.0, 87.0 / 255.0, 87.0 / 255.0)
-                    } else {
-                        Color::from_rgb(130.0 / 255.0, 134.0 / 255.0, 142.0 / 255.0)
-                    }),
-                }),
-        )
-        .width(22)
-        .height(22),
-    )
-    .padding(0)
-    .style(theme::action_row_style)
-    .on_press(Message::IdeStopProject);
+    let mut left_controls = row![].spacing(3).align_y(Alignment::Center);
+    if !menu_expanded {
+        left_controls = left_controls.push(hamburger_menu_btn(false));
+    }
+    left_controls = left_controls.push(sidebar_toggle_btn).push(back_btn);
 
-    let run_btn = button(
-        center(
-            svg(svg::Handle::from_memory(assets::ICON_PLAY_SVG))
-                .width(12)
-                .height(12)
-                .style(move |_theme, _status| svg::Style {
-                    color: Some(if state.ide.is_running {
-                        Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)
-                    } else {
-                        Color::from_rgb(175.0 / 255.0, 180.0 / 255.0, 190.0 / 255.0)
-                    }),
-                }),
-        )
-        .width(22)
-        .height(22),
-    )
-    .padding(0)
-    .style(theme::action_row_style)
-    .on_press(Message::IdeRunProject);
+    let divider = || {
+        container(space().width(1).height(18)).style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
+            ..container::Style::default()
+        })
+    };
 
-    let left_controls = row![sidebar_toggle_btn, back_btn, stop_btn, run_btn]
-        .spacing(4)
-        .align_y(Alignment::Center);
-
-    // Subtle vertical divider
-    let divider = container(space().width(1).height(20)).style(|_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
-        ..container::Style::default()
-    });
-
-    // ── Scheme selector block (project icon + name + branch/kind) ──────────
+    // ── Project & Git Branch selector pill (JetBrains New UI + Xcode Scheme) ─
     let kind_label: &str = state
         .ide
         .project_kind
@@ -193,48 +221,60 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         .map(|d| d.primary.label())
         .unwrap_or("Local folder");
 
-    let subtitle_text = if let Some(ref branch) = state.ide.git_branch {
-        branch.as_str()
+    let mut project_pill_row = row![
+        svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG))
+            .width(15)
+            .height(15)
+            .style(|_theme, _status| svg::Style { color: None }),
+        text(&state.ide.project_name)
+            .size(12)
+            .font(theme::semibold_font())
+            .color(theme::TEXT_PRIMARY),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if let Some(ref branch) = state.ide.git_branch {
+        project_pill_row = project_pill_row
+            .push(text("·").size(11).color(theme::TEXT_MUTED))
+            .push(
+                svg(svg::Handle::from_memory(assets::ICON_BRANCH_SVG))
+                    .width(11)
+                    .height(11)
+                    .style(|_theme, _status| svg::Style {
+                        color: Some(theme::TEXT_MUTED),
+                    }),
+            )
+            .push(text(branch.as_str()).size(11).color(theme::TEXT_MUTED));
     } else {
-        kind_label
-    };
+        project_pill_row = project_pill_row
+            .push(text("·").size(11).color(theme::TEXT_MUTED))
+            .push(text(kind_label).size(11).color(theme::TEXT_MUTED));
+    }
 
-    let scheme_block = button(
-        row![
-            svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG))
-                .width(14)
-                .height(14)
-                .style(|_theme, _status| svg::Style { color: None }),
-            column![
-                text(&state.ide.project_name)
-                    .size(12)
-                    .font(theme::semibold_font())
-                    .color(theme::TEXT_PRIMARY),
-                text(subtitle_text)
-                    .size(10)
-                    .color(theme::TEXT_MUTED),
-            ]
-            .spacing(0),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .padding([3, 8])
-    .style(|_theme, status| {
-        let bg = match status {
-            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.07))),
-            button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.11))),
-            _ => None,
-        };
-        button::Style {
-            background: bg,
-            border: border::rounded(5),
-            ..button::Style::default()
-        }
-    })
-    .on_press(Message::IdeSelectProjectRoot);
+    project_pill_row = project_pill_row.push(text("▾").size(9.5).color(theme::TEXT_MUTED));
 
-    // ── Target / destination selector ──────────────────────────────────────
+    let scheme_block = button(project_pill_row)
+        .padding([4, 10])
+        .style(|_theme, status| {
+            let bg = match status {
+                button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.09),
+                button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.13),
+                _ => Color::from_rgba(1.0, 1.0, 1.0, 0.045),
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                border: Border {
+                    radius: 7.0.into(),
+                    width: 1.0,
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                },
+                ..button::Style::default()
+            }
+        })
+        .on_press(Message::IdeSelectProjectRoot);
+
+    // ── Target / Run Configuration Pill + Run / Stop (Android Studio / IntelliJ New UI) ─
     let is_swift = state
         .ide
         .project_kind
@@ -242,45 +282,133 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         .map(|d| d.primary.is_swift())
         .unwrap_or(false);
 
-    // For Swift projects show device; for others show the run script.
+    let selected_profile = crate::services::devices::PROFILES
+        .get(state.ide.selected_device_idx)
+        .unwrap_or_else(crate::services::devices::default_profile);
+
     let target_label: String = if is_swift || state.ide.project_kind.is_none() {
-        format!("{} › iPhone 15 Pro", state.ide.project_name)
+        selected_profile.name.into()
     } else {
-        // Show what detect_run_command would run
-        let root = state.ide.project_path.as_deref()
+        let root = state
+            .ide
+            .project_path
+            .as_deref()
             .unwrap_or_else(|| std::path::Path::new("."));
         let kind_ref = state.ide.project_kind.as_ref().map(|d| &d.primary);
-        crate::services::terminal::detect_run_command(root, state.ide.selected_path.as_ref(), kind_ref)
+        crate::services::terminal::detect_run_command(
+            root,
+            state.ide.selected_path.as_ref(),
+            kind_ref,
+        )
+    };
+
+    let target_icon = if is_swift || state.ide.project_kind.is_none() {
+        svg(svg::Handle::from_memory(assets::ICON_IPHONE_BLUE_SVG))
+            .width(10)
+            .height(14)
+    } else {
+        svg(svg::Handle::from_memory(assets::ICON_MAT_SHELL_SVG))
+            .width(13)
+            .height(13)
+    };
+
+    let target_press_msg = if is_swift || state.ide.project_kind.is_none() {
+        Message::IdeToggleDevicePicker
+    } else {
+        Message::IdeRunProject
     };
 
     let target_btn = button(
         row![
-            text(target_label.clone())
-                .size(11)
-                .color(theme::TEXT_MUTED),
-            text(" ▾")
-                .size(9)
-                .color(theme::TEXT_MUTED),
+            target_icon,
+            text(target_label)
+                .size(11.5)
+                .color(theme::TEXT_PRIMARY),
+            text("▾").size(9.5).color(theme::TEXT_MUTED),
         ]
-        .spacing(2)
+        .spacing(6)
         .align_y(Alignment::Center),
     )
-    .padding([3, 8])
+    .padding([4, 10])
     .style(|_theme, status| {
         let bg = match status {
-            button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.07))),
-            _ => None,
+            button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.09),
+            button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.13),
+            _ => Color::from_rgba(1.0, 1.0, 1.0, 0.045),
         };
         button::Style {
-            background: bg,
-            border: border::rounded(5),
+            background: Some(Background::Color(bg)),
+            border: Border {
+                radius: 7.0.into(),
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+            },
             ..button::Style::default()
         }
     })
-    .on_press(Message::IdeSelectProjectRoot); // placeholder; full device picker is Phase 6
+    .on_press(target_press_msg);
 
-    // ── Central status pill ────────────────────────────────────────────────
-    // Shows different text based on app state. Hidden below ~900 px window width.
+    let is_running = state.ide.is_running;
+    let run_btn = button(
+        center(
+            svg(svg::Handle::from_memory(assets::ICON_PLAY_SVG))
+                .width(12)
+                .height(12)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(if is_running {
+                        theme::SUCCESS_GREEN
+                    } else {
+                        Color::from_rgb(92.0 / 255.0, 214.0 / 255.0, 122.0 / 255.0)
+                    }),
+                }),
+        )
+        .width(26)
+        .height(24),
+    )
+    .padding(0)
+    .style(move |_theme, status| {
+        let bg = if is_running {
+            Some(Background::Color(Color::from_rgba(48.0 / 255.0, 209.0 / 255.0, 88.0 / 255.0, 0.16)))
+        } else {
+            match status {
+                button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))),
+                button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+                _ => None,
+            }
+        };
+        button::Style {
+            background: bg,
+            border: border::rounded(6),
+            ..button::Style::default()
+        }
+    })
+    .on_press(Message::IdeRunProject);
+
+    let stop_btn = button(
+        center(
+            svg(svg::Handle::from_memory(assets::ICON_STOP_SVG))
+                .width(10)
+                .height(10)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(if is_running {
+                        theme::ERROR_RED
+                    } else {
+                        Color::from_rgb(122.0 / 255.0, 126.0 / 255.0, 134.0 / 255.0)
+                    }),
+                }),
+        )
+        .width(24)
+        .height(24),
+    )
+    .padding(0)
+    .style(theme::action_row_style)
+    .on_press(Message::IdeStopProject);
+
+    let run_cluster = row![target_btn, run_btn, stop_btn]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+    // ── Central activity pill (Xcode-inspired, compact) ────────────────────
     let show_status_pill = state.ide.window_size.width >= 900.0;
 
     let status_text: String = {
@@ -304,34 +432,50 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
             Color::from_rgb(245.0 / 255.0, 180.0 / 255.0, 60.0 / 255.0)
         } else if state.ide.build_status.starts_with("Exited") {
             theme::ERROR_RED
-        } else if state.ide.build_status == "Succeeded" {
+        } else if state.ide.build_status == "Succeeded" || state.ide.is_running {
             theme::SUCCESS_GREEN
         } else {
             theme::TEXT_MUTED
         }
     };
 
+    let status_dot = container(space().width(6).height(6)).style(move |_theme| container::Style {
+        background: Some(Background::Color(status_color)),
+        border: border::rounded(3),
+        ..container::Style::default()
+    });
+
     let status_pill = container(
-        text(status_text)
-            .size(11)
-            .color(status_color),
+        row![
+            status_dot,
+            text(status_text).size(11).color(theme::TEXT_PRIMARY),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
-    .padding([3, 10])
+    .padding([4, 11])
     .style(|_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))),
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.045))),
         border: Border {
-            radius: 6.0.into(),
+            radius: 12.0.into(),
             width: 1.0,
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
         },
         ..container::Style::default()
     });
 
-    // ── Right action buttons ───────────────────────────────────────────────
+    // ── Right utility cluster (Search/Open Quickly, Terminal, Inspector) ───
     let open_quickly_btn = button(
-        center(text("+").size(15).color(theme::TEXT_MUTED))
-            .width(22)
-            .height(22),
+        center(
+            svg(svg::Handle::from_memory(assets::ICON_NAV_SEARCH_SVG))
+                .width(13)
+                .height(13)
+                .style(|_theme, _status| svg::Style {
+                    color: Some(theme::TEXT_MUTED),
+                }),
+        )
+        .width(26)
+        .height(24),
     )
     .padding(0)
     .style(theme::action_row_style)
@@ -350,8 +494,8 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
                     }),
                 }),
         )
-        .width(24)
-        .height(22),
+        .width(26)
+        .height(24),
     )
     .padding(0)
     .style(theme::action_row_style)
@@ -370,33 +514,37 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
                     }),
                 }),
         )
-        .width(24)
-        .height(22),
+        .width(26)
+        .height(24),
     )
     .padding(0)
     .style(theme::action_row_style)
     .on_press(Message::IdeToggleInspector);
 
     // ── Right window controls ──────────────────────────────────────────────
-    let right_window_controls = row![
-        settings_icon_btn(Message::IdeSelectProjectRoot),
-        native_caption_btn(CaptionAction::Minimize, Message::MinimizeWindow),
-        native_caption_btn(CaptionAction::MaximizeRestore, Message::MaximizeWindow),
-        native_close_btn(Message::CloseWindow),
-    ]
-    .spacing(2)
-    .align_y(Alignment::Center);
+    let mut right_window_controls = row![settings_icon_btn(Message::IdeSelectProjectRoot)]
+        .spacing(2)
+        .align_y(Alignment::Center);
 
-    // ── Assemble toolbar ───────────────────────────────────────────────────
-    // Layout: [left] | [scheme] [target] [fill] [status pill?] [fill] [actions] | [window btns]
+    if !menu_expanded {
+        right_window_controls = right_window_controls
+            .push(native_caption_btn(CaptionAction::Minimize, Message::MinimizeWindow))
+            .push(native_caption_btn(
+                CaptionAction::MaximizeRestore,
+                Message::MaximizeWindow,
+            ))
+            .push(native_close_btn(Message::CloseWindow));
+    }
+
+    // ── Assemble unified IntelliJ/Android Studio-style top bar ─────────────
     let mut toolbar_row = row![
         left_controls,
-        divider,
+        divider(),
         scheme_block,
-        target_btn,
+        run_cluster,
         space().width(Length::Fill),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Alignment::Center);
 
     if show_status_pill {
@@ -408,21 +556,24 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     toolbar_row = toolbar_row
         .push(open_quickly_btn)
         .push(terminal_btn)
-        .push(inspector_btn);
+        .push(inspector_btn)
+        .push(divider());
 
     container(
-        row![
-            toolbar_row.width(Length::Fill),
-            right_window_controls,
-        ]
-        .align_y(Alignment::Center)
-        .padding(padding::left(10).right(12).top(5).bottom(5)),
+        row![toolbar_row.width(Length::Fill), right_window_controls]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding(padding::left(10).right(10).top(6).bottom(6)),
     )
     .width(Length::Fill)
-    .style(|_theme| container::Style {
+    .style(move |_theme| container::Style {
         background: Some(Background::Color(TOP_BAR_BG)),
         border: Border {
-            radius: border::top(theme::WINDOW_RADIUS),
+            radius: if menu_expanded {
+                0.0.into()
+            } else {
+                border::top(theme::WINDOW_RADIUS)
+            },
             width: 1.0,
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
         },
@@ -432,7 +583,7 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CaptionAction {
+pub(super) enum CaptionAction {
     Minimize,
     MaximizeRestore,
 }
@@ -468,7 +619,7 @@ fn settings_icon_btn<'a>(on_press: Message) -> Element<'a, Message> {
     .into()
 }
 
-fn native_caption_btn<'a>(action: CaptionAction, on_press: Message) -> Element<'a, Message> {
+pub(super) fn native_caption_btn<'a>(action: CaptionAction, on_press: Message) -> Element<'a, Message> {
     let glyph = match action {
         CaptionAction::Minimize => {
             #[cfg(target_os = "windows")]
@@ -512,7 +663,7 @@ fn native_caption_btn<'a>(action: CaptionAction, on_press: Message) -> Element<'
     .into()
 }
 
-fn native_close_btn<'a>(on_press: Message) -> Element<'a, Message> {
+pub(super) fn native_close_btn<'a>(on_press: Message) -> Element<'a, Message> {
     let glyph = {
         #[cfg(target_os = "windows")]
         { "\u{E8BB}" }
@@ -831,10 +982,8 @@ fn view_navigator_sidebar(state: &State) -> Element<'_, Message> {
     )
     .width(sidebar_w)
     .height(Length::Fill)
-    .clip(true)
     .style(|_theme| container::Style {
-        // Fully opaque background prevents editor text showing through the panel.
-        background: Some(Background::Color(Color::from_rgb(26.0 / 255.0, 28.0 / 255.0, 36.0 / 255.0))),
+        background: Some(Background::Color(SIDEBAR_TRANSLUCENT_BG)),
         border: Border {
             radius: border::bottom_left(theme::WINDOW_RADIUS),
             width: 0.0,
@@ -2458,11 +2607,29 @@ fn view_canvas_simulator(
     col: usize,
     portion: u16,
 ) -> Element<'_, Message> {
+    use crate::services::devices::{self, Notch};
+
+    let profile = devices::PROFILES
+        .get(state.ide.selected_device_idx)
+        .unwrap_or_else(devices::default_profile);
+
     let preview_title = state
         .ide
         .current_file_name
         .strip_suffix(".swift")
         .unwrap_or(&state.ide.current_file_name);
+
+    let device_badge = button(
+        row![
+            text(profile.name).size(11).color(theme::TEXT_MUTED),
+            text("▾").size(9).color(theme::TEXT_MUTED),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, 6])
+    .style(theme::action_row_style)
+    .on_press(Message::IdeToggleDevicePicker);
 
     let canvas_top_bar = row![
         svg(svg::Handle::from_memory(assets::ICON_PIN_SVG))
@@ -2476,63 +2643,176 @@ fn view_canvas_simulator(
             .font(theme::semibold_font())
             .color(theme::TEXT_PRIMARY),
         space().width(Length::Fill),
-        text("iPhone 15 Pro").size(11).color(theme::TEXT_MUTED),
+        device_badge,
     ]
     .spacing(6)
     .align_y(Alignment::Center)
     .padding(padding::left(14).right(14).top(6).bottom(6));
 
-    // Realistic iPhone 15 Pro mockup
-    let phone_screen_content = column![
-        space().height(16),
-        // Dynamic Island
-        container(space().width(64).height(18))
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(Color::BLACK)),
-                border: border::rounded(9),
-                ..container::Style::default()
-            }),
-        space().height(Length::Fill),
-        // Live SwiftUI view rendered inside device:
-        svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG)).width(28).height(28),
-        text("Hello, world!")
-            .size(15)
-            .font(theme::semibold_font())
-            .color(Color::from_rgb(20.0 / 255.0, 20.0 / 255.0, 22.0 / 255.0)),
-        space().height(Length::Fill),
-        // Home indicator line
-        container(space().width(72).height(3))
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(Color::from_rgb(180.0 / 255.0, 180.0 / 255.0, 180.0 / 255.0))),
-                border: border::rounded(2),
-                ..container::Style::default()
-            }),
-        space().height(8),
-    ]
-    .align_x(Alignment::Center)
-    .width(Length::Fill)
-    .height(Length::Fill);
+    // Estimate available canvas space to scale the device profile proportionally.
+    let left_offset = if state.ide.sidebar_visible {
+        state.ide.sidebar_width + 4.0
+    } else {
+        0.0
+    };
+    let right_offset = if state.ide.inspector_visible { 240.0 } else { 0.0 };
+    let center_w = (state.ide.window_size.width - left_offset - right_offset).max(260.0);
+    let canvas_w = (center_w * (portion as f32 / 100.0) - 36.0).max(160.0);
+    let top_chrome = if state.ide.menu_bar_expanded { 68.0 } else { 40.0 };
+    let canvas_h = (state.ide.window_size.height - top_chrome - 96.0).max(260.0);
+
+    let scale = profile.scale(canvas_w, canvas_h);
+    let screen_w = (profile.logical_width * scale).max(120.0);
+    let screen_h = (profile.logical_height * scale).max(200.0);
+    let screen_radius = (profile.corner_radius * scale).max(6.0);
+    let bezel_pad = (profile.bezel * scale * 0.45).max(3.0);
+
+    // Top notch / Dynamic Island / status area
+    let top_chrome_el: Element<'_, Message> = match profile.notch {
+        Notch::DynamicIsland => {
+            let iw = (116.0 * scale).max(46.0);
+            let ih = (30.0 * scale).max(12.0);
+            column![
+                space().height((10.0 * scale).max(4.0)),
+                container(space().width(iw).height(ih)).style(move |_theme| container::Style {
+                    background: Some(Background::Color(Color::BLACK)),
+                    border: border::rounded(ih / 2.0),
+                    ..container::Style::default()
+                }),
+            ]
+            .align_x(Alignment::Center)
+            .into()
+        }
+        Notch::Notch => {
+            let nw = (130.0 * scale).max(52.0);
+            let nh = (22.0 * scale).max(10.0);
+            container(space().width(nw).height(nh))
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(Color::BLACK)),
+                    border: border::rounded(border::bottom(nh / 2.0)),
+                    ..container::Style::default()
+                })
+                .into()
+        }
+        Notch::HomeButton | Notch::None => space().height((12.0 * scale).max(6.0)).into(),
+    };
+
+    // Live SwiftUI AST rendering
+    let rendered_body: Element<'_, Message> = if let Some(ref parsed) = state.ide.swiftui_preview {
+        container(crate::services::swiftui::render::render(parsed, scale, true))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .padding([
+                (10.0 * scale).max(4.0) as u16,
+                (12.0 * scale).max(4.0) as u16,
+            ])
+            .into()
+    } else {
+        center(
+            column![
+                svg(svg::Handle::from_memory(assets::TEMPLATE_APP_SVG))
+                    .width(28)
+                    .height(28),
+                text("Open a SwiftUI view to preview")
+                    .size(12)
+                    .color(theme::TEXT_MUTED),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    };
+
+    let bottom_chrome_el: Element<'_, Message> = match profile.notch {
+        Notch::HomeButton => {
+            let btn_sz = (28.0 * scale).max(14.0);
+            column![
+                container(space().width(btn_sz).height(btn_sz)).style(move |_theme| {
+                    container::Style {
+                        border: Border {
+                            radius: (btn_sz / 2.0).into(),
+                            width: 1.5,
+                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
+                        },
+                        ..container::Style::default()
+                    }
+                }),
+                space().height((6.0 * scale).max(4.0)),
+            ]
+            .align_x(Alignment::Center)
+            .into()
+        }
+        _ => {
+            let ind_w = (120.0 * scale).max(48.0);
+            column![
+                container(space().width(ind_w).height(3.0)).style(|_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.35))),
+                    border: border::rounded(2),
+                    ..container::Style::default()
+                }),
+                space().height((8.0 * scale).max(4.0)),
+            ]
+            .align_x(Alignment::Center)
+            .into()
+        }
+    };
+
+    let phone_screen_content = column![top_chrome_el, rendered_body, bottom_chrome_el]
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     let phone_screen = container(phone_screen_content)
-        .width(180)
-        .height(340)
-        .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::WHITE)),
-            border: border::rounded(32),
+        .width(screen_w)
+        .height(screen_h)
+        .clip(true)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(
+                24.0 / 255.0,
+                25.0 / 255.0,
+                28.0 / 255.0,
+            ))),
+            border: border::rounded(screen_radius),
             ..container::Style::default()
         });
 
+    let chassis_radius = screen_radius + bezel_pad;
     let phone_chassis = container(phone_screen)
-        .padding(4)
-        .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgb(24.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0))),
+        .padding(bezel_pad)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(
+                18.0 / 255.0,
+                19.0 / 255.0,
+                22.0 / 255.0,
+            ))),
             border: Border {
-                radius: 36.0.into(),
-                width: 2.0,
-                color: Color::from_rgb(60.0 / 255.0, 60.0 / 255.0, 65.0 / 255.0),
+                radius: chassis_radius.into(),
+                width: 1.5,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
+                offset: Vector::new(0.0, 8.0),
+                blur_radius: 22.0,
             },
             ..container::Style::default()
         });
+
+    let diag_count = state
+        .ide
+        .swiftui_preview
+        .as_ref()
+        .map(|p| p.diagnostics.len())
+        .unwrap_or(0);
+    let status_label = if diag_count > 0 {
+        format!("Approx ({diag_count} note)")
+    } else {
+        "Live".to_string()
+    };
 
     let bottom_controls = row![
         row![
@@ -2542,7 +2822,7 @@ fn view_canvas_simulator(
                 .style(|_theme, _status| svg::Style {
                     color: Some(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
                 }),
-            text("Live")
+            text(status_label)
                 .size(11)
                 .color(Color::from_rgb(70.0 / 255.0, 200.0 / 255.0, 100.0 / 255.0)),
         ]
@@ -2574,6 +2854,110 @@ fn view_canvas_simulator(
         ..container::Style::default()
     })
     .into()
+}
+
+fn view_device_picker_overlay(state: &State) -> Element<'_, Message> {
+    use crate::services::devices;
+
+    let mut items = column![
+        container(
+            text("Run Destination")
+                .size(11)
+                .font(theme::semibold_font())
+                .color(theme::TEXT_MUTED),
+        )
+        .padding([4, 10]),
+    ]
+    .spacing(2);
+
+    for (idx, profile) in devices::PROFILES.iter().enumerate() {
+        let is_selected = idx == state.ide.selected_device_idx;
+        let dim = format!(
+            "{}×{}",
+            profile.logical_width as u32, profile.logical_height as u32
+        );
+        let check = if is_selected { "✓" } else { "" };
+
+        let row_el = button(
+            row![
+                container(text(check).size(11).color(Color::WHITE))
+                    .width(14)
+                    .align_x(iced::alignment::Horizontal::Center),
+                text(profile.name)
+                    .size(12)
+                    .color(if is_selected { Color::WHITE } else { theme::TEXT_PRIMARY }),
+                space().width(Length::Fill),
+                text(dim).size(10.5).color(if is_selected {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.8)
+                } else {
+                    theme::TEXT_MUTED
+                }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([5, 10])
+        .style(move |_theme, status| {
+            let bg = if is_selected {
+                Some(Background::Color(XCODE_BLUE_SELECT))
+            } else if matches!(status, button::Status::Hovered) {
+                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.09)))
+            } else {
+                None
+            };
+            button::Style {
+                background: bg,
+                border: border::rounded(6),
+                ..button::Style::default()
+            }
+        })
+        .on_press(Message::IdeSelectDevice(idx));
+
+        items = items.push(row_el);
+    }
+
+    let card = container(items.padding(5))
+        .width(248)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                32.0 / 255.0,
+                34.0 / 255.0,
+                42.0 / 255.0,
+                0.96,
+            ))),
+            border: Border {
+                radius: 10.0.into(),
+                width: 1.0,
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.58),
+                offset: Vector::new(0.0, 10.0),
+                blur_radius: 26.0,
+            },
+            ..container::Style::default()
+        });
+
+    let top_offset = if state.ide.menu_bar_expanded { 68.0 } else { 40.0 };
+    let left_offset = 270.0f32.min(state.ide.window_size.width - 260.0).max(16.0);
+
+    let positioned = container(
+        column![
+            space().height(top_offset),
+            row![space().width(left_offset), card],
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    mouse_area(positioned)
+        .on_press(Message::IdeCloseDevicePicker)
+        .on_right_press(Message::IdeCloseDevicePicker)
+        .into()
 }
 
 fn view_in_file_find_bar(state: &State) -> Element<'_, Message> {

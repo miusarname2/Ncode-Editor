@@ -1,0 +1,268 @@
+//! Intermediate representation for a subset of SwiftUI views.
+
+/// A colour expressed as RGBA in [0, 1].
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrColor {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl IrColor {
+    pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+    pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Self::rgba(r, g, b, 1.0)
+    }
+    // Named colours matching SwiftUI semantics in dark mode
+    // (Ncode runs in dark theme, so we keep them legible on a dark background.)
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "red"       => Some(Self::rgb(1.0, 0.27, 0.23)),
+            "orange"    => Some(Self::rgb(1.0, 0.62, 0.04)),
+            "yellow"    => Some(Self::rgb(1.0, 0.84, 0.04)),
+            "green"     => Some(Self::rgb(0.19, 0.82, 0.35)),
+            "mint"      => Some(Self::rgb(0.39, 0.90, 0.84)),
+            "teal"      => Some(Self::rgb(0.19, 0.67, 0.78)),
+            "cyan"      => Some(Self::rgb(0.39, 0.82, 1.0)),
+            "blue"      => Some(Self::rgb(0.04, 0.52, 1.0)),
+            "indigo"    => Some(Self::rgb(0.37, 0.36, 0.90)),
+            "purple"    => Some(Self::rgb(0.75, 0.35, 0.95)),
+            "pink"      => Some(Self::rgb(1.0, 0.18, 0.33)),
+            "brown"     => Some(Self::rgb(0.63, 0.52, 0.37)),
+            "gray" | "grey" => Some(Self::rgb(0.56, 0.56, 0.58)),
+            "white"     => Some(Self::rgb(1.0, 1.0, 1.0)),
+            "black"     => Some(Self::rgb(0.0, 0.0, 0.0)),
+            "clear"     => Some(Self::rgba(0.0, 0.0, 0.0, 0.0)),
+            "primary"   => Some(Self::rgb(0.92, 0.92, 0.93)),
+            "secondary" => Some(Self::rgb(0.66, 0.66, 0.68)),
+            "accentColor" | "accent" => Some(Self::rgb(0.04, 0.52, 1.0)),
+            _ => None,
+        }
+    }
+}
+
+/// Font styles supported by the renderer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrFont {
+    LargeTitle,
+    Title,
+    Title2,
+    Title3,
+    Headline,
+    Subheadline,
+    Body,
+    Callout,
+    Caption,
+    Caption2,
+    Footnote,
+    System { size: f32, weight: IrWeight },
+}
+
+impl IrFont {
+    pub fn size(&self) -> f32 {
+        match self {
+            Self::LargeTitle       => 34.0,
+            Self::Title            => 28.0,
+            Self::Title2           => 22.0,
+            Self::Title3           => 20.0,
+            Self::Headline         => 17.0,
+            Self::Subheadline      => 15.0,
+            Self::Body             => 17.0,
+            Self::Callout          => 16.0,
+            Self::Caption          => 12.0,
+            Self::Caption2         => 11.0,
+            Self::Footnote         => 13.0,
+            Self::System { size, .. } => *size,
+        }
+    }
+    pub fn weight(&self) -> IrWeight {
+        match self {
+            Self::Headline => IrWeight::Semibold,
+            Self::System { weight, .. } => weight.clone(),
+            _ => IrWeight::Regular,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrWeight {
+    Ultralight,
+    Thin,
+    Light,
+    Regular,
+    Medium,
+    Semibold,
+    Bold,
+    Heavy,
+    Black,
+}
+
+/// Alignment for stacks and text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum IrAlign {
+    Leading,
+    Center,
+    Trailing,
+    Top,
+    Bottom,
+}
+
+impl Default for IrAlign {
+    fn default() -> Self { Self::Center }
+}
+
+/// Padding specification — four sides, each optional.
+#[derive(Debug, Clone, Default)]
+pub struct IrPadding {
+    pub top: Option<f32>,
+    pub bottom: Option<f32>,
+    pub leading: Option<f32>,
+    pub trailing: Option<f32>,
+}
+
+impl IrPadding {
+    pub fn uniform(v: f32) -> Self {
+        Self { top: Some(v), bottom: Some(v), leading: Some(v), trailing: Some(v) }
+    }
+    pub fn zero() -> Self { Self::uniform(0.0) }
+    /// Resolve to a single f32 (average of set sides, or default 16).
+    pub fn all_or(&self, default: f32) -> f32 {
+        let sides: Vec<f32> = [self.top, self.bottom, self.leading, self.trailing]
+            .iter().flatten().copied().collect();
+        if sides.is_empty() { default } else { sides.iter().sum::<f32>() / sides.len() as f32 }
+    }
+}
+
+/// A view modifier applied to a node.
+#[derive(Debug, Clone)]
+pub enum Modifier {
+    Padding(IrPadding),
+    ForegroundColor(IrColor),
+    Background(IrColor),
+    Font(IrFont),
+    FontWeight(IrWeight),
+    Bold,
+    Italic,
+    Frame { width: Option<f32>, height: Option<f32>, max_width_infinity: bool, max_height_infinity: bool },
+    CornerRadius(f32),
+    Opacity(f32),
+    MultilineTextAlignment(IrAlign),
+    NavigationTitle(String),
+    ClipShape,              // simplification: just clip
+    ImageScale(String),
+    AspectRatio(Option<f32>),
+    Unknown(String),        // preserves name, renders nothing
+}
+
+/// A simple value: literal or reference to a variable.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrValue {
+    Str(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Color(IrColor),
+    Enum(String, String),   // .caseName   ->  ("TypeName"?, "caseName")
+    Nil,
+}
+
+impl IrValue {
+    pub fn as_str(&self) -> Option<&str> {
+        if let Self::Str(s) = self { Some(s) } else { None }
+    }
+    pub fn as_f32(&self) -> Option<f32> {
+        match self {
+            Self::Int(n)   => Some(*n as f32),
+            Self::Float(f) => Some(*f as f32),
+            _ => None,
+        }
+    }
+    pub fn as_bool(&self) -> Option<bool> {
+        if let Self::Bool(b) = self { Some(*b) } else { None }
+    }
+}
+
+/// The kind of a view node, carrying its primary arguments.
+#[derive(Debug, Clone)]
+pub enum ViewKind {
+    // Containers
+    VStack    { alignment: IrAlign, spacing: Option<f32> },
+    HStack    { alignment: IrAlign, spacing: Option<f32> },
+    ZStack    { alignment: IrAlign },
+    ScrollView,
+    List,
+    Form,
+    Section   { header: Option<String>, footer: Option<String> },
+    Group,
+    NavigationStack { title: Option<String> },
+    NavigationView  { title: Option<String> },
+    TabView,
+    Spacer    { min_length: Option<f32> },
+    Divider,
+    ForEach   { count: usize },      // simplified: just repeat children count times
+    // Content
+    Text      { content: String },
+    Image     { system_name: String },
+    Button    { label: String },
+    TextField { label: String, placeholder: String },
+    Toggle    { label: String, value: bool },
+    Label     { title: String, system_image: String },
+    ProgressView { value: Option<f32>, label: Option<String> },
+    // Shapes
+    Circle,
+    Rectangle,
+    RoundedRectangle { corner_radius: f32 },
+    Capsule,
+    // Conditional
+    IfElse    { condition: bool },
+    // Fallback for unrecognised views
+    Unsupported { name: String },
+}
+
+/// A single node in the view tree.
+#[derive(Debug, Clone)]
+pub struct ViewNode {
+    pub kind: ViewKind,
+    pub modifiers: Vec<Modifier>,
+    pub children: Vec<ViewNode>,
+}
+
+impl ViewNode {
+    pub fn new(kind: ViewKind) -> Self {
+        Self { kind, modifiers: Vec::new(), children: Vec::new() }
+    }
+    pub fn unsupported(name: impl Into<String>) -> Self {
+        Self::new(ViewKind::Unsupported { name: name.into() })
+    }
+}
+
+/// Result returned by the parser.
+#[derive(Debug, Clone)]
+pub struct ParseResult {
+    /// The root view node (may be `Unsupported` if parsing failed completely).
+    pub root: ViewNode,
+    /// Non-fatal diagnostic messages collected during parsing.
+    pub diagnostics: Vec<String>,
+    /// Whether any error was recovered from.
+    pub had_error: bool,
+}
+
+impl ParseResult {
+    pub fn empty() -> Self {
+        Self {
+            root: ViewNode::unsupported("(empty)"),
+            diagnostics: Vec::new(),
+            had_error: false,
+        }
+    }
+    pub fn error(msg: impl Into<String>) -> Self {
+        Self {
+            root: ViewNode::unsupported("(parse error)"),
+            diagnostics: vec![msg.into()],
+            had_error: true,
+        }
+    }
+}

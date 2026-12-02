@@ -1,0 +1,634 @@
+//! Converts a parsed `ViewNode` IR tree into an `iced::Element`.
+//!
+//! All sizes are multiplied by `scale` so the result fits inside the
+//! canvas device frame.  Every call must be panic-free.
+
+use super::ir::*;
+use crate::app::Message;
+use crate::theme;
+use iced::border;
+use iced::widget::{column, container, progress_bar, row, rule, scrollable, space, text};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+
+// ─── Public entry point ───────────────────────────────────────────────────────
+
+/// Render a `ParseResult` into an iced `Element`.
+/// `scale` is computed by `DeviceProfile::scale(available_w, available_h)`.
+pub fn render<'a>(result: &'a ParseResult, scale: f32, dark: bool) -> Element<'a, Message> {
+    let ctx = Ctx { scale, dark };
+    render_node(&result.root, &ctx)
+}
+
+// ─── Rendering context ────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+struct Ctx {
+    scale: f32,
+    dark: bool,
+}
+
+impl Ctx {
+    fn px(&self, v: f32) -> f32 { (v * self.scale).max(1.0) }
+    fn sz(&self, v: f32) -> f32 { (v * self.scale).max(6.0) }
+
+    fn resolve_color(&self, col: &IrColor) -> Color {
+        Color::from_rgba(col.r, col.g, col.b, col.a)
+    }
+
+    fn default_fg(&self) -> Color {
+        if self.dark { theme::TEXT_PRIMARY } else { Color::from_rgb(0.1, 0.1, 0.1) }
+    }
+
+    fn default_bg(&self) -> Color {
+        if self.dark {
+            Color::from_rgb(0.11, 0.11, 0.12)
+        } else {
+            Color::WHITE
+        }
+    }
+}
+
+// ─── Node renderer ────────────────────────────────────────────────────────────
+
+fn render_node<'a>(node: &'a ViewNode, ctx: &Ctx) -> Element<'a, Message> {
+    let base = render_kind(node, ctx);
+    apply_modifiers(base, &node.modifiers, ctx)
+}
+
+fn find_fg_color(modifiers: &[Modifier], ctx: &Ctx) -> Option<Color> {
+    modifiers.iter().rev().find_map(|m| {
+        if let Modifier::ForegroundColor(c) = m {
+            Some(ctx.resolve_color(c))
+        } else {
+            None
+        }
+    })
+}
+
+fn find_font_size(modifiers: &[Modifier], ctx: &Ctx, default_pt: f32) -> f32 {
+    modifiers
+        .iter()
+        .rev()
+        .find_map(|m| {
+            if let Modifier::Font(f) = m {
+                Some(ctx.sz(f.size()))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| ctx.sz(default_pt))
+}
+
+fn has_bold_modifier(modifiers: &[Modifier]) -> bool {
+    modifiers.iter().any(|m| {
+        matches!(
+            m,
+            Modifier::Bold
+                | Modifier::FontWeight(IrWeight::Bold | IrWeight::Semibold | IrWeight::Heavy | IrWeight::Black)
+        )
+    })
+}
+
+fn render_children<'a>(children: &'a [ViewNode], ctx: &Ctx) -> Vec<Element<'a, Message>> {
+    children.iter().map(|c| render_node(c, ctx)).collect()
+}
+
+fn render_kind<'a>(node: &'a ViewNode, ctx: &Ctx) -> Element<'a, Message> {
+    match &node.kind {
+        // ── Containers ───────────────────────────────────────────────────
+        ViewKind::VStack { alignment, spacing } => {
+            let align = ir_align_to_iced_h(*alignment);
+            let sp = spacing.map(|s| ctx.px(s)).unwrap_or(ctx.px(8.0));
+            let children = render_children(&node.children, ctx);
+            let mut col = column(children).spacing(sp).align_x(align);
+            // VStack fills width by default
+            col = col.width(Length::Fill);
+            col.into()
+        }
+
+        ViewKind::HStack { alignment, spacing } => {
+            let align = ir_align_to_iced_v(*alignment);
+            let sp = spacing.map(|s| ctx.px(s)).unwrap_or(ctx.px(8.0));
+            let children = render_children(&node.children, ctx);
+            row(children).spacing(sp).align_y(align).width(Length::Fill).into()
+        }
+
+        ViewKind::ZStack { .. } => {
+            // iced has no native ZStack; render as an overlapping column (approximate)
+            let children = render_children(&node.children, ctx);
+            column(children).width(Length::Fill).into()
+        }
+
+        ViewKind::ScrollView => {
+            let children = render_children(&node.children, ctx);
+            scrollable(column(children).width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+
+        ViewKind::List | ViewKind::Form => {
+            let mut col = column([]).spacing(1).width(Length::Fill);
+            for child in &node.children {
+                let row_el = container(render_node(child, ctx))
+                    .width(Length::Fill)
+                    .padding([ctx.px(10.0) as u16, ctx.px(16.0) as u16])
+                    .style(|_| container::Style {
+                        border: Border {
+                            width: 0.5,
+                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    });
+                col = col.push(row_el);
+            }
+            scrollable(col).width(Length::Fill).height(Length::Fill).into()
+        }
+
+        ViewKind::Section { header, footer } => {
+            let mut col = column([]).spacing(0).width(Length::Fill);
+            if let Some(h) = header {
+                col = col.push(
+                    container(text(h.as_str()).size(ctx.sz(12.0)).color(theme::TEXT_MUTED))
+                        .padding([ctx.px(6.0) as u16, ctx.px(16.0) as u16])
+                );
+            }
+            for child in &node.children {
+                col = col.push(
+                    container(render_node(child, ctx))
+                        .width(Length::Fill)
+                        .padding([ctx.px(8.0) as u16, ctx.px(16.0) as u16])
+                );
+            }
+            if let Some(f) = footer {
+                col = col.push(
+                    container(text(f.as_str()).size(ctx.sz(11.0)).color(theme::TEXT_MUTED))
+                        .padding([ctx.px(4.0) as u16, ctx.px(16.0) as u16])
+                );
+            }
+            col.into()
+        }
+
+        ViewKind::Group | ViewKind::IfElse { .. } => {
+            let children = render_children(&node.children, ctx);
+            column(children).width(Length::Fill).into()
+        }
+
+        ViewKind::NavigationStack { .. } | ViewKind::NavigationView { .. } => {
+            // Find navigationTitle from child modifiers
+            let nav_title: Option<&str> = node.children.iter().find_map(|c| {
+                c.modifiers.iter().find_map(|m| {
+                    if let Modifier::NavigationTitle(t) = m { Some(t.as_str()) } else { None }
+                })
+            });
+            let title_bar = if let Some(title) = nav_title {
+                Some(
+                    container(
+                        text(title).size(ctx.sz(17.0)).font(theme::semibold_font())
+                            .color(ctx.default_fg())
+                    )
+                    .width(Length::Fill)
+                    .padding([ctx.px(12.0) as u16, ctx.px(16.0) as u16])
+                )
+            } else { None };
+            let children = render_children(&node.children, ctx);
+            let mut col = column([]).width(Length::Fill);
+            if let Some(tb) = title_bar { col = col.push(tb); }
+            for c in children { col = col.push(c); }
+            col.into()
+        }
+
+        ViewKind::TabView => {
+            // Render children stacked; show tab bar at bottom
+            let n = node.children.len().max(1) as u16;
+            let children = render_children(&node.children, ctx);
+            let mut col = column(children).width(Length::Fill).height(Length::Fill);
+            // Simple tab bar placeholder
+            let tab_bar = container(
+                row((0..n).map(|_| {
+                    container(space().width(Length::Fill).height(1))
+                        .width(Length::Fill)
+                        .into()
+                }))
+                .width(Length::Fill)
+            )
+            .width(Length::Fill)
+            .height(ctx.px(49.0) as u32)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.1, 0.1, 0.12, 0.95))),
+                border: Border {
+                    width: 0.5,
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.1),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            });
+            col = col.push(tab_bar);
+            col.into()
+        }
+
+        ViewKind::ForEach { .. } => {
+            let children = render_children(&node.children, ctx);
+            column(children).width(Length::Fill).into()
+        }
+
+        ViewKind::Spacer { min_length } => {
+            let min = min_length.map(|v| ctx.px(v)).unwrap_or(0.0);
+            space().width(Length::Fill).height(min.max(1.0)).into()
+        }
+
+        ViewKind::Divider => {
+            rule::horizontal(1).into()
+        }
+
+        // ── Content views ─────────────────────────────────────────────────
+        ViewKind::Text { content } => {
+            // Resolve interpolations: replace \(var) with var value literally
+            let display = content.replace("\\(", "").replace(')', "");
+            let sz = find_font_size(&node.modifiers, ctx, 17.0);
+            let fg = find_fg_color(&node.modifiers, ctx).unwrap_or_else(|| ctx.default_fg());
+            let mut t = text(display).size(sz).color(fg);
+            if has_bold_modifier(&node.modifiers) {
+                t = t.font(theme::semibold_font());
+            }
+            t.into()
+        }
+
+        ViewKind::Image { system_name } => {
+            render_sf_symbol(
+                system_name,
+                find_fg_color(&node.modifiers, ctx),
+                find_font_size(&node.modifiers, ctx, 22.0),
+            )
+        }
+
+        ViewKind::Button { label } => {
+            container(
+                text(label.as_str())
+                    .size(ctx.sz(17.0))
+                    .color(Color::from_rgb(0.04, 0.52, 1.0))
+            )
+            .padding([ctx.px(6.0) as u16, ctx.px(12.0) as u16])
+            .into()
+        }
+
+        ViewKind::TextField { placeholder, .. } => {
+            let r = ctx.px(8.0);
+            container(
+                text(placeholder.as_str())
+                    .size(ctx.sz(17.0))
+                    .color(Color::from_rgba(0.6, 0.6, 0.6, 1.0))
+            )
+            .width(Length::Fill)
+            .padding([ctx.px(8.0) as u16, ctx.px(12.0) as u16])
+            .style(move |_| container::Style {
+                border: Border {
+                    radius: r.into(),
+                    width: 1.0,
+                    color: Color::from_rgba(0.6, 0.6, 0.6, 0.4),
+                },
+                ..container::Style::default()
+            })
+            .into()
+        }
+
+        ViewKind::Toggle { label, value } => {
+            let dot_color = if *value {
+                Color::from_rgb(0.19, 0.82, 0.35)
+            } else {
+                Color::from_rgba(0.5, 0.5, 0.5, 0.4)
+            };
+            let r = ctx.px(8.0);
+            row([
+                text(label.as_str()).size(ctx.sz(17.0)).color(ctx.default_fg()).into(),
+                space().width(Length::Fill).into(),
+                container(space().width(ctx.px(26.0)).height(ctx.px(16.0)))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dot_color)),
+                        border: border::rounded(r),
+                        ..container::Style::default()
+                    })
+                    .into(),
+            ])
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+        }
+
+        ViewKind::Label { title, system_image } => {
+            row([
+                render_sf_symbol(system_image, None, ctx.sz(18.0)),
+                text(title.as_str()).size(ctx.sz(17.0)).color(ctx.default_fg()).into(),
+            ])
+            .spacing(ctx.px(8.0))
+            .align_y(Alignment::Center)
+            .into()
+        }
+
+        ViewKind::ProgressView { value, label } => {
+            let lbl = label.as_deref().unwrap_or("Loading…");
+            let v = value.unwrap_or(0.5);
+            column([
+                text(lbl).size(ctx.sz(13.0)).color(theme::TEXT_MUTED).into(),
+                progress_bar(0.0..=1.0, v).girth(ctx.px(4.0)).into(),
+            ])
+            .spacing(ctx.px(4.0))
+            .width(Length::Fill)
+            .into()
+        }
+
+        // ── Shapes ────────────────────────────────────────────────────────
+        ViewKind::Circle => {
+            let sz = ctx.px(60.0);
+            container(space().width(sz).height(sz))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
+                    border: border::rounded(sz / 2.0),
+                    ..container::Style::default()
+                })
+                .into()
+        }
+
+        ViewKind::Rectangle => {
+            container(space().width(ctx.px(80.0)).height(ctx.px(60.0)))
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
+                    ..container::Style::default()
+                })
+                .into()
+        }
+
+        ViewKind::RoundedRectangle { corner_radius } => {
+            let r = ctx.px(*corner_radius);
+            container(space().width(ctx.px(80.0)).height(ctx.px(60.0)))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
+                    border: border::rounded(r),
+                    ..container::Style::default()
+                })
+                .into()
+        }
+
+        ViewKind::Capsule => {
+            let h = ctx.px(44.0);
+            container(space().width(ctx.px(80.0)).height(h))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
+                    border: border::rounded(h / 2.0),
+                    ..container::Style::default()
+                })
+                .into()
+        }
+
+        // ── Unsupported / placeholder ─────────────────────────────────────
+        ViewKind::Unsupported { name } => {
+            render_unsupported(name, ctx)
+        }
+    }
+}
+
+// ─── Modifier application ─────────────────────────────────────────────────────
+
+fn apply_modifiers<'a>(
+    el: Element<'a, Message>,
+    modifiers: &[Modifier],
+    ctx: &Ctx,
+) -> Element<'a, Message> {
+    // Collect relevant values
+    let mut fg: Option<Color> = None;
+    let mut bg: Option<Color> = None;
+    let mut pad: Option<&IrPadding> = None;
+    let mut font_sz: Option<f32> = None;
+    let mut radius: Option<f32> = None;
+    let mut opacity: Option<f32> = None;
+    let mut width: Option<f32> = None;
+    let mut height: Option<f32> = None;
+    let mut max_w_fill = false;
+    let mut max_h_fill = false;
+
+    for m in modifiers {
+        match m {
+            Modifier::ForegroundColor(c) => fg = Some(ctx.resolve_color(c)),
+            Modifier::Background(c)      => bg = Some(ctx.resolve_color(c)),
+            Modifier::Padding(p)         => pad = Some(p),
+            Modifier::Font(f)            => font_sz = Some(ctx.sz(f.size())),
+            Modifier::Bold | Modifier::Italic => {}
+            Modifier::CornerRadius(r)    => radius = Some(ctx.px(*r)),
+            Modifier::Opacity(o)         => opacity = Some(*o),
+            Modifier::Frame { width: w, height: h, max_width_infinity, max_height_infinity } => {
+                width  = w.map(|v| ctx.px(v));
+                height = h.map(|v| ctx.px(v));
+                max_w_fill = *max_width_infinity;
+                max_h_fill = *max_height_infinity;
+            }
+            Modifier::FontWeight(_)
+            | Modifier::MultilineTextAlignment(_)
+            | Modifier::NavigationTitle(_)
+            | Modifier::ImageScale(_)
+            | Modifier::ClipShape
+            | Modifier::AspectRatio(_)
+            | Modifier::Unknown(_) => {}
+        }
+    }
+
+    // If none of the wrapping properties are set, return as-is to avoid
+    // adding a useless container layer every time.
+    let needs_wrap = fg.is_some() || bg.is_some() || pad.is_some()
+        || radius.is_some() || opacity.is_some()
+        || width.is_some() || height.is_some()
+        || max_w_fill || max_h_fill;
+
+    if !needs_wrap {
+        // Still apply font size if set (requires re-rendering text — we can't
+        // retroactively change it here without re-visiting the tree).
+        // font_sz change is handled inline in render_kind via the modifier
+        // scan that happens before this call if we ever factor it out.
+        // For now, ignore font_sz here (it's applied by the font modifier pass
+        // in a future iteration).
+        let _ = font_sz;
+        return el;
+    }
+
+    let padding_val = pad.map(|p| Padding {
+        top: p.top.map(|v| ctx.px(v)).unwrap_or(0.0),
+        right: p.trailing.map(|v| ctx.px(v)).unwrap_or(0.0),
+        bottom: p.bottom.map(|v| ctx.px(v)).unwrap_or(0.0),
+        left: p.leading.map(|v| ctx.px(v)).unwrap_or(0.0),
+    });
+
+    let opacity_v = opacity.unwrap_or(1.0);
+    let bg_col = bg.map(|c| Background::Color(Color { a: c.a * opacity_v, ..c }));
+    let fg_col = fg.unwrap_or(ctx.default_fg());
+    let _ = fg_col; // applied to text via inner pass
+
+    let mut c = container(el);
+
+    if let Some(padding) = padding_val {
+        c = c.padding(padding);
+    }
+
+    if max_w_fill || width.is_some() {
+        c = c.width(if max_w_fill { Length::Fill } else { Length::Fixed(width.unwrap_or(0.0)) });
+    }
+    if max_h_fill || height.is_some() {
+        c = c.height(if max_h_fill { Length::Fill } else { Length::Fixed(height.unwrap_or(0.0)) });
+    }
+
+    let r = radius.unwrap_or(0.0);
+    c = c.style(move |_| container::Style {
+        background: bg_col,
+        border: Border {
+            radius: r.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    c.into()
+}
+
+// ─── SF Symbols mapping ───────────────────────────────────────────────────────
+
+/// Maps a subset of SF Symbol names to Unicode characters or short SVG-equivalent text.
+fn sf_symbol_char(name: &str) -> &'static str {
+    // A minimal set; unmapped names get a generic glyph.
+    match name {
+        "star"               | "star.fill"              => "★",
+        "heart"              | "heart.fill"             => "♥",
+        "house"              | "house.fill"             => "⌂",
+        "person"             | "person.fill"            => "👤",
+        "person.circle"      | "person.circle.fill"     => "👤",
+        "gear"               | "gearshape"              => "⚙",
+        "gearshape.fill"                                => "⚙",
+        "magnifyingglass"                               => "🔍",
+        "bell"               | "bell.fill"              => "🔔",
+        "envelope"           | "envelope.fill"          => "✉",
+        "phone"              | "phone.fill"             => "📞",
+        "camera"             | "camera.fill"            => "📷",
+        "photo"              | "photo.fill"             => "🖼",
+        "mic"                | "mic.fill"               => "🎤",
+        "speaker"            | "speaker.fill"           => "🔊",
+        "trash"              | "trash.fill"             => "🗑",
+        "folder"             | "folder.fill"            => "📁",
+        "doc"                | "doc.fill"               => "📄",
+        "plus"               | "plus.circle"            => "＋",
+        "minus"              | "minus.circle"           => "－",
+        "xmark"              | "xmark.circle"           => "✕",
+        "checkmark"          | "checkmark.circle"       => "✓",
+        "arrow.left"                                    => "←",
+        "arrow.right"                                   => "→",
+        "arrow.up"                                      => "↑",
+        "arrow.down"                                    => "↓",
+        "chevron.left"                                  => "‹",
+        "chevron.right"                                 => "›",
+        "chevron.up"                                    => "⌃",
+        "chevron.down"                                  => "⌄",
+        "globe"                                         => "🌐",
+        "map"                                           => "🗺",
+        "location"           | "location.fill"          => "📍",
+        "calendar"                                      => "📅",
+        "clock"              | "clock.fill"             => "🕐",
+        "info.circle"        | "info.circle.fill"       => "ℹ",
+        "exclamationmark.triangle" | "exclamationmark.triangle.fill" => "⚠",
+        "questionmark.circle"                           => "?",
+        "wifi"                                          => "WiFi",
+        "battery.100"        | "battery.75"             => "🔋",
+        "lock"               | "lock.fill"              => "🔒",
+        "key"                | "key.fill"               => "🔑",
+        "creditcard"         | "creditcard.fill"        => "💳",
+        "cart"               | "cart.fill"              => "🛒",
+        "bag"                | "bag.fill"               => "🛍",
+        "bookmark"           | "bookmark.fill"          => "🔖",
+        "tag"                | "tag.fill"               => "🏷",
+        "flag"               | "flag.fill"              => "🚩",
+        "moon"               | "moon.fill"              => "🌙",
+        "sun.max"            | "sun.max.fill"           => "☀",
+        "cloud"              | "cloud.fill"             => "☁",
+        "snowflake"                                     => "❄",
+        "flame"              | "flame.fill"             => "🔥",
+        "drop"               | "drop.fill"              => "💧",
+        "leaf"               | "leaf.fill"              => "🍃",
+        "music.note"                                    => "♪",
+        "play"               | "play.fill"              => "▶",
+        "pause"              | "pause.fill"             => "⏸",
+        "stop"               | "stop.fill"              => "⏹",
+        "forward"            | "forward.fill"           => "⏩",
+        "backward"           | "backward.fill"          => "⏪",
+        "shuffle"                                       => "⇄",
+        "repeat"                                        => "↻",
+        "square.and.arrow.up"                           => "⤴",
+        "square.and.arrow.down"                         => "⤵",
+        "share"                                         => "⤴",
+        "square.grid.2x2"    | "square.grid.3x3"        => "⊞",
+        "list.bullet"        | "list.dash"              => "≡",
+        "text.alignleft"     | "text.justify"           => "≡",
+        "paintbrush"         | "paintbrush.fill"        => "🖌",
+        "pencil"                                        => "✏",
+        "scissors"                                      => "✂",
+        "paperclip"                                     => "📎",
+        "link"                                          => "🔗",
+        "arrow.triangle.2.circlepath"                   => "↺",
+        "iphone"                                        => "📱",
+        "ipad"                                          => "📱",
+        "laptop"             | "laptopcomputer"         => "💻",
+        "desktopcomputer"                               => "🖥",
+        "applewatch"                                    => "⌚",
+        _                                               => "■",
+    }
+}
+
+fn render_sf_symbol<'a>(
+    name: &str,
+    fg_override: Option<Color>,
+    size_px: f32,
+) -> Element<'a, Message> {
+    let ch = sf_symbol_char(name).to_string();
+    let color = fg_override.unwrap_or_else(|| Color::from_rgb(0.04, 0.52, 1.0));
+    container(
+        text(ch)
+            .size(size_px)
+            .color(color),
+    )
+    .padding([2, 4])
+    .into()
+}
+
+// ─── Unsupported placeholder ──────────────────────────────────────────────────
+
+fn render_unsupported<'a>(name: &str, ctx: &Ctx) -> Element<'a, Message> {
+    let label = format!("Unsupported: {name}");
+    container(
+        text(label)
+            .size(ctx.sz(11.0))
+            .color(Color::from_rgba(0.7, 0.7, 0.7, 0.9)),
+    )
+    .padding([ctx.px(4.0) as u16, ctx.px(8.0) as u16])
+    .style(|_| container::Style {
+        border: Border {
+            radius: 4.0.into(),
+            width: 1.0,
+            color: Color::from_rgba(0.7, 0.7, 0.7, 0.3),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+// ─── Alignment conversions ────────────────────────────────────────────────────
+
+fn ir_align_to_iced_h(a: IrAlign) -> iced::alignment::Horizontal {
+    match a {
+        IrAlign::Leading  => iced::alignment::Horizontal::Left,
+        IrAlign::Trailing => iced::alignment::Horizontal::Right,
+        _                 => iced::alignment::Horizontal::Center,
+    }
+}
+
+fn ir_align_to_iced_v(a: IrAlign) -> iced::alignment::Vertical {
+    match a {
+        IrAlign::Top    => iced::alignment::Vertical::Top,
+        IrAlign::Bottom => iced::alignment::Vertical::Bottom,
+        _               => iced::alignment::Vertical::Center,
+    }
+}

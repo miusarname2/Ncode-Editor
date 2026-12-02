@@ -1,23 +1,26 @@
-//! macOS-style application menu bar for the Ncode IDE.
+//! IntelliJ IDEA / Android Studio-style expandable menu bar for the Ncode IDE.
 //!
-//! Provides a 26 px strip above the toolbar with Xcode-like menus
+//! Hidden by default behind the 4-bar hamburger button in the unified top bar.
+//! When expanded, provides a sleek 28 px strip at the top with Xcode-like menus
 //! (Ncode  File  Edit  View  Find  Navigate  Editor  Product  Debug  Integrate  Window  Help).
-//! Each button opens a dropdown overlay. Hover-switching is supported while a menu is open.
+//! Each menu opens a dark glass dropdown with icons, shortcuts, and hover-switching.
 
 use crate::app::{ContextAction, MenuKind, Message, State};
+use crate::assets;
 use crate::theme;
 use crate::views::ide::workspace::{
-    native_caption_btn, native_close_btn, CaptionAction, XCODE_BLUE_SELECT,
+    hamburger_menu_btn, native_caption_btn, native_close_btn, CaptionAction, XCODE_BLUE_SELECT,
 };
 use iced::border;
-use iced::widget::{button, column, container, mouse_area, row, space, text};
+use iced::widget::{button, column, container, mouse_area, row, space, svg, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector};
 
 // ── Layout constants ──────────────────────────────────────────────────────────
 
-pub const MENU_STRIP_H: f32 = 26.0;
+pub const MENU_STRIP_H: f32 = 28.0;
 pub const MENU_BAR_BG: Color =
-    Color::from_rgba(22.0 / 255.0, 23.0 / 255.0, 26.0 / 255.0, 0.96);
+    Color::from_rgba(24.0 / 255.0, 26.0 / 255.0, 31.0 / 255.0, 0.96);
+const HAMBURGER_SLOT_W: f32 = 34.0;
 
 /// Fixed pixel widths for each menu button (in MenuKind declaration order).
 const BUTTON_WIDTHS: &[(MenuKind, f32)] = &[
@@ -60,9 +63,9 @@ fn menu_width(kind: MenuKind) -> f32 {
         .unwrap_or(60.0)
 }
 
-/// Left offset (in px from window left edge, with 8 px leading space) for a given menu kind.
+/// Left offset (in px from window left edge) for a given menu kind.
 fn menu_left_offset(kind: MenuKind) -> f32 {
-    let mut offset = 8.0;
+    let mut offset = 10.0 + HAMBURGER_SLOT_W;
     for (k, w) in BUTTON_WIDTHS {
         if *k == kind {
             break;
@@ -187,11 +190,13 @@ pub fn view_menu_strip(state: &State) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let inner = row![
-        space().width(8),
+        space().width(10),
+        hamburger_menu_btn(true),
+        space().width(6),
         btn_row,
         drag_fill,
         window_btns,
-        space().width(8),
+        space().width(10),
     ]
     .align_y(Alignment::Center)
     .height(MENU_STRIP_H);
@@ -238,23 +243,23 @@ pub fn view_menu_dropdown(state: &State) -> Element<'_, Message> {
     let menu_card = container(
         column(items).spacing(2).padding(5),
     )
-    .width(250)
+    .width(260)
     .style(|_theme| container::Style {
         background: Some(Background::Color(Color::from_rgba(
-            30.0 / 255.0,
+            32.0 / 255.0,
             34.0 / 255.0,
-            46.0 / 255.0,
-            0.84,
+            42.0 / 255.0,
+            0.95,
         ))),
         border: Border {
             radius: 10.0.into(),
             width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 22.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.58),
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 26.0,
         },
         ..container::Style::default()
     });
@@ -295,37 +300,52 @@ pub fn view_menu_dropdown(state: &State) -> Element<'_, Message> {
 fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Message>> {
     match kind {
         MenuKind::App => vec![
-            menu_item("About Ncode".into(), String::new(), None),
-            menu_item("Settings…".into(), String::new(), None),
+            menu_item("About Ncode".into(), String::new(), None, None),
+            menu_item(
+                "Settings…".into(),
+                display_shortcut("Ctrl+,"),
+                Some(Message::IdeSelectProjectRoot),
+                Some(assets::ICON_SETTINGS_SVG),
+            ),
             divider(),
-            menu_item("Quit Ncode".into(), String::new(), Some(Message::CloseWindow)),
+            menu_item("Quit Ncode".into(), String::new(), Some(Message::CloseWindow), None),
         ],
 
         MenuKind::File => {
             let close_tab_msg = state.ide.selected_path.clone().map(Message::IdeCloseTab);
             vec![
-                menu_item("New File…".into(), String::new(), None),
+                menu_item("New File…".into(), String::new(), None, Some(assets::ICON_MENU_PLUS_SVG)),
                 menu_item(
                     "Open Folder…".into(),
                     String::new(),
                     Some(Message::IdeSelectProjectRoot),
+                    Some(assets::ICON_MENU_OPEN_FOLDER_SVG),
+                ),
+                menu_item(
+                    "Open File…".into(),
+                    display_shortcut("Ctrl+O"),
+                    Some(Message::PickOpenFile),
+                    None,
                 ),
                 divider(),
                 menu_item(
                     "Close Tab".into(),
                     display_shortcut("Ctrl+W"),
                     close_tab_msg,
+                    None,
                 ),
                 menu_item(
                     "Save".into(),
                     display_shortcut("Ctrl+S"),
                     Some(Message::IdeSaveCurrentFile),
+                    Some(assets::ICON_MENU_SAVE_SVG),
                 ),
                 divider(),
                 menu_item(
                     "Close Project".into(),
                     String::new(),
                     Some(Message::IdeBackToWelcome),
+                    None,
                 ),
             ]
         }
@@ -333,8 +353,8 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
         MenuKind::Edit => {
             let has_selection = state.ide.active_content().selection().is_some();
             vec![
-                menu_item("Undo".into(), display_shortcut("Ctrl+Z"), None),
-                menu_item("Redo".into(), display_shortcut("Ctrl+Shift+Z"), None),
+                menu_item("Undo".into(), display_shortcut("Ctrl+Z"), Some(Message::IdeUndo), None),
+                menu_item("Redo".into(), display_shortcut("Ctrl+Shift+Z"), Some(Message::IdeRedo), None),
                 divider(),
                 menu_item(
                     "Cut".into(),
@@ -344,6 +364,7 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     } else {
                         None
                     },
+                    None,
                 ),
                 menu_item(
                     "Copy".into(),
@@ -353,27 +374,32 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     } else {
                         None
                     },
+                    None,
                 ),
                 menu_item(
                     "Paste".into(),
                     display_shortcut("Ctrl+V"),
                     Some(Message::IdeContextAction(ContextAction::Paste)),
+                    None,
                 ),
                 menu_item(
                     "Select All".into(),
                     display_shortcut("Ctrl+A"),
                     Some(Message::IdeContextAction(ContextAction::SelectAll)),
+                    None,
                 ),
                 divider(),
                 menu_item(
                     "Duplicate Line/Selection".into(),
                     display_shortcut("Ctrl+D"),
                     Some(Message::IdeContextAction(ContextAction::DuplicateLine)),
+                    None,
                 ),
                 menu_item(
                     "Toggle Comment".into(),
                     display_shortcut("Ctrl+/"),
                     Some(Message::IdeContextAction(ContextAction::ToggleComment)),
+                    None,
                 ),
             ]
         }
@@ -399,16 +425,19 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     nav_label.into(),
                     display_shortcut("Ctrl+B"),
                     Some(Message::IdeToggleSidebar),
+                    Some(assets::ICON_SIDEBAR_TOGGLE_SVG),
                 ),
                 menu_item(
                     insp_label.into(),
                     String::new(),
                     Some(Message::IdeToggleInspector),
+                    Some(assets::ICON_CANVAS_TOGGLE_SVG),
                 ),
                 menu_item(
                     term_label.into(),
                     display_shortcut("Ctrl+J"),
                     Some(Message::IdeToggleTerminal),
+                    Some(assets::ICON_MENU_TERMINAL_SVG),
                 ),
             ]
         }
@@ -418,13 +447,20 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                 "Find in File…".into(),
                 display_shortcut("Ctrl+F"),
                 Some(Message::IdeToggleInFileFind),
+                Some(assets::ICON_NAV_SEARCH_SVG),
             ),
             menu_item(
                 "Go to Line…".into(),
                 display_shortcut("Ctrl+G"),
                 Some(Message::IdeToggleGotoLine),
+                None,
             ),
-            menu_item("Find in Project…".into(), String::new(), None),
+            menu_item(
+                "Find in Project…".into(),
+                String::new(),
+                Some(Message::IdeNavigatorTab(3)),
+                Some(assets::ICON_NAV_SEARCH_SVG),
+            ),
         ],
 
         MenuKind::Navigate => vec![
@@ -432,8 +468,9 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                 "Open Quickly…".into(),
                 display_shortcut("Ctrl+Shift+O"),
                 Some(Message::IdeToggleOpenQuickly),
+                Some(assets::ICON_NAV_SEARCH_SVG),
             ),
-            menu_item("Jump to Definition".into(), String::new(), None),
+            menu_item("Jump to Definition".into(), String::new(), None, None),
         ],
 
         MenuKind::Editor => {
@@ -443,6 +480,7 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     "Toggle Bookmark".into(),
                     String::new(),
                     Some(Message::IdeContextAction(ContextAction::ToggleBookmark)),
+                    Some(assets::ICON_NAV_BOOKMARK_SVG),
                 ),
                 divider(),
                 menu_item(
@@ -453,6 +491,7 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     } else {
                         None
                     },
+                    None,
                 ),
                 menu_item(
                     "Insert #Preview".into(),
@@ -462,6 +501,7 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     } else {
                         None
                     },
+                    None,
                 ),
             ]
         }
@@ -475,6 +515,7 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                 } else {
                     None
                 },
+                Some(assets::ICON_PLAY_SVG),
             ),
             menu_item(
                 "Stop".into(),
@@ -484,20 +525,21 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                 } else {
                     None
                 },
+                Some(assets::ICON_STOP_SVG),
             ),
             divider(),
-            menu_item("Build".into(), String::new(), None),
-            menu_item("Clean Build Folder".into(), String::new(), None),
-            menu_item("Test".into(), String::new(), None),
+            menu_item("Build".into(), String::new(), None, None),
+            menu_item("Clean Build Folder".into(), String::new(), None, None),
+            menu_item("Test".into(), String::new(), None, Some(assets::ICON_NAV_TEST_SVG)),
         ],
 
         MenuKind::Debug => vec![
-            menu_item("Pause".into(), String::new(), None),
-            menu_item("Continue".into(), String::new(), None),
+            menu_item("Pause".into(), String::new(), None, None),
+            menu_item("Continue".into(), String::new(), None, None),
             divider(),
-            menu_item("Step Over".into(), String::new(), None),
-            menu_item("Step Into".into(), String::new(), None),
-            menu_item("Step Out".into(), String::new(), None),
+            menu_item("Step Over".into(), String::new(), None, None),
+            menu_item("Step Into".into(), String::new(), None, None),
+            menu_item("Step Out".into(), String::new(), None, None),
         ],
 
         MenuKind::Integrate => {
@@ -511,6 +553,7 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     } else {
                         None
                     },
+                    Some(assets::ICON_BRANCH_SVG),
                 ),
                 divider(),
                 menu_item(
@@ -521,6 +564,7 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     } else {
                         None
                     },
+                    None,
                 ),
                 menu_item(
                     "Push".into(),
@@ -530,6 +574,7 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     } else {
                         None
                     },
+                    None,
                 ),
             ]
         }
@@ -539,33 +584,63 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                 "Minimize".into(),
                 String::new(),
                 Some(Message::MinimizeWindow),
+                None,
             ),
             menu_item(
                 "Zoom".into(),
                 String::new(),
                 Some(Message::MaximizeWindow),
+                None,
             ),
         ],
 
-        MenuKind::Help => vec![menu_item("Ncode Help".into(), String::new(), None)],
+        MenuKind::Help => vec![menu_item("Ncode Help".into(), String::new(), None, None)],
     }
 }
 
 // ── Reusable menu item widget ─────────────────────────────────────────────────
 
-fn menu_item<'a>(label: String, shortcut: String, action: Option<Message>) -> Element<'a, Message> {
+fn menu_item<'a>(
+    label: String,
+    shortcut: String,
+    action: Option<Message>,
+    icon_bytes: Option<&'static [u8]>,
+) -> Element<'a, Message> {
     let enabled = action.is_some();
     let text_color = if enabled {
         theme::TEXT_PRIMARY
     } else {
         Color::from_rgba(1.0, 1.0, 1.0, 0.30)
     };
+    let icon_color = if enabled {
+        theme::TEXT_MUTED
+    } else {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.22)
+    };
+
+    let icon_slot: Element<'a, Message> = if let Some(bytes) = icon_bytes {
+        container(
+            svg(svg::Handle::from_memory(bytes))
+                .width(13)
+                .height(13)
+                .style(move |_theme, _status| svg::Style {
+                    color: Some(icon_color),
+                }),
+        )
+        .width(18)
+        .align_x(iced::alignment::Horizontal::Center)
+        .into()
+    } else {
+        space().width(18).into()
+    };
 
     let row_content = row![
+        icon_slot,
         text(label).size(12).color(text_color),
         space().width(Length::Fill),
         text(shortcut).size(10.5).color(theme::TEXT_MUTED),
     ]
+    .spacing(8)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 

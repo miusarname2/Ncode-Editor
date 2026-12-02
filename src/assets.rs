@@ -322,6 +322,34 @@ pub const ICON_MAT_IMAGE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/sv
   <path d="M3.5 13 L7.5 9 L10.2 11.5 L12.5 9.2 L14.8 13 Z" fill="#26A69A"/>
 </svg>"##;
 
+/// JetBrains / Android Studio New UI 4-bar hamburger menu icon.
+pub const ICON_HAMBURGER_4_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <rect x="2" y="2.4" width="12" height="1.5" rx="0.75" fill="currentColor"/>
+  <rect x="2" y="5.6" width="12" height="1.5" rx="0.75" fill="currentColor"/>
+  <rect x="2" y="8.8" width="12" height="1.5" rx="0.75" fill="currentColor"/>
+  <rect x="2" y="12.0" width="12" height="1.5" rx="0.75" fill="currentColor"/>
+</svg>"##;
+
+pub const ICON_MENU_SAVE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path d="M2.5 2.5 H11.2 L13.5 4.8 V13.5 H2.5 Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+  <rect x="4.8" y="2.5" width="5.2" height="3.5" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <rect x="4.5" y="8.8" width="7" height="4.7" fill="none" stroke="currentColor" stroke-width="1.2"/>
+</svg>"##;
+
+pub const ICON_MENU_OPEN_FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <path d="M1.8 4 C1.8 3.2 2.4 2.6 3.2 2.6 H6.2 L7.6 4.1 H12.8 C13.6 4.1 14.2 4.7 14.2 5.5 V12 C14.2 12.8 13.6 13.4 12.8 13.4 H3.2 C2.4 13.4 1.8 12.8 1.8 12 Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+</svg>"##;
+
+pub const ICON_MENU_PLUS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <line x1="8" y1="3" x2="8" y2="13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="3" y1="8" x2="13" y2="8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+</svg>"##;
+
+pub const ICON_MENU_TERMINAL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/>
+  <path d="M4.6 6.2 L7 8 L4.6 9.8 M8.2 9.8 H11.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+
 /// Generates a crisp 64x64 anti-aliased RGBA window/taskbar icon for Ncode.
 pub fn ncode_window_icon() -> Option<iced::window::Icon> {
     const SIZE: usize = 64;

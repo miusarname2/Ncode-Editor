@@ -2,16 +2,19 @@
 
 use crate::app::Message;
 use crate::theme;
-use iced::widget::{button, center, column, container, row, svg, text};
+use iced::widget::{button, center, column, container, mouse_area, row, space, svg, text};
 use iced::{Alignment, Element, Length};
 
 pub fn window_controls_bar<'a>() -> Element<'a, Message> {
     container(
         row![
-            window_control_button("×", Message::CloseWindow),
+            mouse_area(space().width(Length::Fill).height(20))
+                .on_press(Message::DragWindow),
             window_control_button("−", Message::MinimizeWindow),
+            window_control_button("×", Message::CloseWindow),
         ]
-        .spacing(4),
+        .spacing(4)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([8, 10])

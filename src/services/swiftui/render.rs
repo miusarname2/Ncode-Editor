@@ -7,16 +7,17 @@ use super::ir::*;
 use crate::app::Message;
 use crate::theme;
 use iced::border;
-use iced::widget::{column, container, progress_bar, row, rule, scrollable, space, text};
+use iced::widget::{column, container, progress_bar, row, rule, scrollable, space, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+
 
 // ─── Public entry point ───────────────────────────────────────────────────────
 
-/// Render a `ParseResult` into an iced `Element`.
+/// Render a `ParseResult` into an `iced::Element`.
 /// `scale` is computed by `DeviceProfile::scale(available_w, available_h)`.
 pub fn render<'a>(result: &'a ParseResult, scale: f32, dark: bool) -> Element<'a, Message> {
     let ctx = Ctx { scale, dark };
-    render_node(&result.root, &ctx)
+    render_node(&result.root, ctx)
 }
 
 // ─── Rendering context ────────────────────────────────────────────────────────
@@ -46,16 +47,46 @@ impl Ctx {
             Color::WHITE
         }
     }
+
+    /// iOS system blue (tint color) #0A84FF
+    fn ios_blue(&self) -> Color {
+        Color::from_rgb(0.04, 0.52, 1.0)
+    }
+
+    /// iOS system gray (secondary label) #8E8E93
+    fn ios_secondary_label(&self) -> Color {
+        Color::from_rgb(0.56, 0.56, 0.58)
+    }
+
+    /// iOS dark mode background (OLED black)
+    fn ios_dark_bg(&self) -> Color {
+        Color::BLACK
+    }
+
+    /// iOS light mode grouped background #F2F2F7
+    fn ios_light_bg(&self) -> Color {
+        Color::from_rgb(0.95, 0.95, 0.97)
+    }
+
+    /// iOS dark mode list/form row background #1C1C1E
+    fn ios_dark_row_bg(&self) -> Color {
+        Color::from_rgb(0.11, 0.11, 0.12)
+    }
+
+    /// iOS light mode list/form row background
+    fn ios_light_row_bg(&self) -> Color {
+        Color::WHITE
+    }
 }
 
 // ─── Node renderer ────────────────────────────────────────────────────────────
 
-fn render_node<'a>(node: &'a ViewNode, ctx: &Ctx) -> Element<'a, Message> {
+fn render_node<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
     let base = render_kind(node, ctx);
     apply_modifiers(base, &node.modifiers, ctx)
 }
 
-fn find_fg_color(modifiers: &[Modifier], ctx: &Ctx) -> Option<Color> {
+fn find_fg_color(modifiers: &[Modifier], ctx: Ctx) -> Option<Color> {
     modifiers.iter().rev().find_map(|m| {
         if let Modifier::ForegroundColor(c) = m {
             Some(ctx.resolve_color(c))
@@ -65,7 +96,7 @@ fn find_fg_color(modifiers: &[Modifier], ctx: &Ctx) -> Option<Color> {
     })
 }
 
-fn find_font_size(modifiers: &[Modifier], ctx: &Ctx, default_pt: f32) -> f32 {
+fn find_font_size(modifiers: &[Modifier], ctx: Ctx, default_pt: f32) -> f32 {
     modifiers
         .iter()
         .rev()
@@ -89,11 +120,31 @@ fn has_bold_modifier(modifiers: &[Modifier]) -> bool {
     })
 }
 
-fn render_children<'a>(children: &'a [ViewNode], ctx: &Ctx) -> Vec<Element<'a, Message>> {
+fn find_image_scale(modifiers: &[Modifier]) -> Option<&str> {
+    modifiers.iter().rev().find_map(|m| {
+        if let Modifier::ImageScale(s) = m {
+            Some(s.as_str())
+        } else {
+            None
+        }
+    })
+}
+
+fn image_scale_size(scale: &str, default_pt: f32, ctx: Ctx) -> f32 {
+    let pt = match scale {
+        "large" => 28.0,
+        "medium" => 20.0,
+        "small" => 14.0,
+        _ => default_pt,
+    };
+    ctx.sz(pt)
+}
+
+fn render_children<'a>(children: &'a [ViewNode], ctx: Ctx) -> Vec<Element<'a, Message>> {
     children.iter().map(|c| render_node(c, ctx)).collect()
 }
 
-fn render_kind<'a>(node: &'a ViewNode, ctx: &Ctx) -> Element<'a, Message> {
+fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx) -> Element<'a, Message> {
     match &node.kind {
         // ── Containers ───────────────────────────────────────────────────
         ViewKind::VStack { alignment, spacing } => {
@@ -114,9 +165,9 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: &Ctx) -> Element<'a, Message> {
         }
 
         ViewKind::ZStack { .. } => {
-            // iced has no native ZStack; render as an overlapping column (approximate)
+            // Use iced::widget::stack for true overlay rendering (centers children by default)
             let children = render_children(&node.children, ctx);
-            column(children).width(Length::Fill).into()
+            stack(children).width(Length::Fill).into()
         }
 
         ViewKind::ScrollView => {
@@ -127,16 +178,54 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: &Ctx) -> Element<'a, Message> {
                 .into()
         }
 
+        // Phase 1: Color view (Color.x / Color.x.opacity(n))
+        ViewKind::Color { color } => {
+            container(space().width(Length::Fill).height(Length::Fill))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(ctx.resolve_color(color))),
+                    ..container::Style::default()
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+
+        // Phase 1: LazyVGrid with GridItem(.flexible())
+        ViewKind::LazyVGrid { columns } => {
+            let cols = columns.len().max(1).min(4);
+            let children_count = node.children.len();
+            let mut rows = Vec::new();
+            let mut i = 0;
+            while i < children_count {
+                let mut row_children = Vec::new();
+                for _ in 0..cols {
+                    if i < children_count {
+                        row_children.push(render_node(&node.children[i], ctx));
+                        i += 1;
+                    }
+                }
+                rows.push(row(row_children).spacing(ctx.px(8.0)).width(Length::Fill).into());
+            }
+            column(rows).spacing(ctx.px(8.0)).width(Length::Fill).into()
+        }
+
         ViewKind::List | ViewKind::Form => {
+            let row_bg = if ctx.dark { ctx.ios_dark_row_bg() } else { ctx.ios_light_row_bg() };
+            let border_color = if ctx.dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.08)
+            };
             let mut col = column([]).spacing(1).width(Length::Fill);
             for child in &node.children {
                 let row_el = container(render_node(child, ctx))
                     .width(Length::Fill)
                     .padding([ctx.px(10.0) as u16, ctx.px(16.0) as u16])
-                    .style(|_| container::Style {
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(row_bg)),
                         border: Border {
                             width: 0.5,
-                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                            color: border_color,
                             ..Border::default()
                         },
                         ..container::Style::default()
@@ -256,21 +345,45 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: &Ctx) -> Element<'a, Message> {
         }
 
         ViewKind::Image { system_name } => {
+            let scale = find_image_scale(&node.modifiers).unwrap_or("medium");
+            let size = image_scale_size(scale, 22.0, ctx);
             render_sf_symbol(
                 system_name,
                 find_fg_color(&node.modifiers, ctx),
-                find_font_size(&node.modifiers, ctx, 22.0),
+                size,
             )
         }
 
         ViewKind::Button { label } => {
-            container(
-                text(label.as_str())
-                    .size(ctx.sz(17.0))
-                    .color(Color::from_rgb(0.04, 0.52, 1.0))
-            )
-            .padding([ctx.px(6.0) as u16, ctx.px(12.0) as u16])
-            .into()
+            // iOS-style button: tinted text with rounded background on press
+            let is_tinted = node.modifiers.iter().any(|m| matches!(m, Modifier::Background(_)));
+            if is_tinted {
+                // Filled/tinted button style
+                let bg = node.modifiers.iter().find_map(|m| {
+                    if let Modifier::Background(c) = m { Some(ctx.resolve_color(c)) } else { None }
+                }).unwrap_or_else(|| ctx.ios_blue());
+                container(
+                    text(label.as_str())
+                        .size(ctx.sz(17.0))
+                        .color(Color::WHITE)
+                )
+                .padding([ctx.px(10.0) as u16, ctx.px(20.0) as u16])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(bg)),
+                    border: border::rounded(ctx.px(8.0)),
+                    ..container::Style::default()
+                })
+                .into()
+            } else {
+                // Plain/tinted text button (iOS default)
+                container(
+                    text(label.as_str())
+                        .size(ctx.sz(17.0))
+                        .color(ctx.ios_blue())
+                )
+                .padding([ctx.px(6.0) as u16, ctx.px(12.0) as u16])
+                .into()
+            }
         }
 
         ViewKind::TextField { placeholder, .. } => {
@@ -393,7 +506,7 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: &Ctx) -> Element<'a, Message> {
 fn apply_modifiers<'a>(
     el: Element<'a, Message>,
     modifiers: &[Modifier],
-    ctx: &Ctx,
+    ctx: Ctx,
 ) -> Element<'a, Message> {
     // Collect relevant values
     let mut fg: Option<Color> = None;
@@ -421,6 +534,14 @@ fn apply_modifiers<'a>(
                 height = h.map(|v| ctx.px(v));
                 max_w_fill = *max_width_infinity;
                 max_h_fill = *max_height_infinity;
+            }
+            // New modifiers for Phase 1 - handle in apply_modifiers where applicable
+            Modifier::Fill(c) => bg = Some(ctx.resolve_color(c)),
+            Modifier::Stroke { color, line_width: _ } => {
+                // Stroke is handled in render_kind for shapes
+            }
+            Modifier::Shadow { .. } | Modifier::Overlay(_) => {
+                // These are handled in render_kind per-view
             }
             Modifier::FontWeight(_)
             | Modifier::MultilineTextAlignment(_)
@@ -596,7 +717,7 @@ fn render_sf_symbol<'a>(
 
 // ─── Unsupported placeholder ──────────────────────────────────────────────────
 
-fn render_unsupported<'a>(name: &str, ctx: &Ctx) -> Element<'a, Message> {
+fn render_unsupported<'a>(name: &str, ctx: Ctx) -> Element<'a, Message> {
     let label = format!("Unsupported: {name}");
     container(
         text(label)

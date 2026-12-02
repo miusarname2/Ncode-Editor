@@ -241,4 +241,28 @@ mod tests {
         let toks = tokenize(r#""Hello \(name)""#, 100);
         assert!(toks.iter().any(|t| matches!(t, Token::StringLit(s) if s.contains("\\("))));
     }
+
+    #[test]
+    fn tokenizes_v2_simple_foreach() {
+        let src = std::fs::read_to_string("tests/fixtures/v2_simple.swift").unwrap();
+        let toks = tokenize(&src, 10_000);
+        // Find ForEach and print surrounding tokens
+        for (i, t) in toks.iter().enumerate() {
+            if matches!(t, Token::Ident(s) if s == "ForEach") {
+                println!("ForEach at index {}: {:?}", i, &toks[i..i+20.min(toks.len()-i)]);
+                break;
+            }
+        }
+        // Also find "in" token
+        for (i, t) in toks.iter().enumerate() {
+            if matches!(t, Token::Ident(s) if s == "in") {
+                println!("'in' at index {}: {:?}", i, &toks[i.saturating_sub(5)..i+10.min(toks.len()-i)]);
+                break;
+            }
+        }
+        // Print all tokens
+        for (i, t) in toks.iter().enumerate() {
+            println!("{}: {:?}", i, t);
+        }
+    }
 }

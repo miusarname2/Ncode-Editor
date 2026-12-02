@@ -16,8 +16,28 @@ impl IrColor {
     pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
         Self::rgba(r, g, b, 1.0)
     }
-    // Named colours matching SwiftUI semantics in dark mode
-    // (Ncode runs in dark theme, so we keep them legible on a dark background.)
+    
+    /// Create an IrColor from a semantic color name, returning None if not semantic.
+    /// Semantic colors are resolved at render time based on dark/light mode.
+    pub fn from_semantic(name: &str) -> Option<SemanticColor> {
+        match name {
+            "primary" | "secondary" | "tertiary" | "quaternary" 
+            | "tint" | "accentColor" | "accent"
+            | "background" | "secondaryBackground" | "tertiaryBackground"
+            | "groupedBackground" | "secondaryGroupedBackground" | "tertiaryGroupedBackground"
+            | "separator" | "opaqueSeparator"
+            | "label" | "secondaryLabel" | "tertiaryLabel" | "quaternaryLabel"
+            | "placeholderText"
+            | "systemBlue" | "systemGreen" | "systemIndigo" | "systemOrange"
+            | "systemPink" | "systemPurple" | "systemRed" | "systemTeal" | "systemYellow"
+            | "systemGray" | "systemGray2" | "systemGray3" | "systemGray4" | "systemGray5" | "systemGray6"
+            => Some(SemanticColor(name.to_string())),
+            _ => None,
+        }
+    }
+
+    /// Named colours matching SwiftUI semantics in dark mode
+    /// (Ncode runs in dark theme, so we keep them legible on a dark background.)
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "red"       => Some(Self::rgb(1.0, 0.27, 0.23)),
@@ -37,9 +57,77 @@ impl IrColor {
             "black"     => Some(Self::rgb(0.0, 0.0, 0.0)),
             "clear"     => Some(Self::rgba(0.0, 0.0, 0.0, 0.0)),
             "primary"   => Some(Self::rgb(0.92, 0.92, 0.93)),
-            "secondary" => Some(Self::rgb(0.66, 0.66, 0.68)),
+            "secondary" => Some(Self::rgb(0.56, 0.56, 0.58)),
+            "tint"      => Some(Self::rgb(0.04, 0.52, 1.0)),  // iOS tint blue #0A84FF
             "accentColor" | "accent" => Some(Self::rgb(0.04, 0.52, 1.0)),
             _ => None,
+        }
+    }
+}
+
+/// A semantic color that gets resolved at render time based on dark/light mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SemanticColor(pub String);
+
+impl SemanticColor {
+    /// Resolve the semantic color to a concrete IrColor based on dark/light mode.
+    pub fn resolve(&self, dark: bool) -> IrColor {
+        // iOS semantic color values (approximate)
+        match self.0.as_str() {
+            // Text colors
+            "primary" | "label" => {
+                if dark { IrColor::rgb(1.0, 1.0, 1.0) } else { IrColor::rgb(0.0, 0.0, 0.0) }
+            }
+            "secondary" | "secondaryLabel" => {
+                if dark { IrColor::rgb(0.68, 0.68, 0.70) } else { IrColor::rgb(0.45, 0.45, 0.48) }
+            }
+            "tertiary" | "tertiaryLabel" => {
+                if dark { IrColor::rgb(0.48, 0.48, 0.50) } else { IrColor::rgb(0.58, 0.58, 0.60) }
+            }
+            "quaternary" | "quaternaryLabel" => {
+                if dark { IrColor::rgb(0.36, 0.36, 0.38) } else { IrColor::rgb(0.70, 0.70, 0.72) }
+            }
+            "placeholderText" => {
+                if dark { IrColor::rgb(0.48, 0.48, 0.50) } else { IrColor::rgb(0.58, 0.58, 0.60) }
+            }
+            // Tint/accent
+            "tint" | "accentColor" | "accent" => {
+                IrColor::rgb(0.04, 0.52, 1.0)  // iOS blue #0A84FF - same in both modes
+            }
+            // Background colors
+            "background" | "groupedBackground" => {
+                if dark { IrColor::rgb(0.0, 0.0, 0.0) } else { IrColor::rgb(0.95, 0.95, 0.97) }
+            }
+            "secondaryBackground" | "secondaryGroupedBackground" => {
+                if dark { IrColor::rgb(0.11, 0.11, 0.12) } else { IrColor::rgb(1.0, 1.0, 1.0) }
+            }
+            "tertiaryBackground" | "tertiaryGroupedBackground" => {
+                if dark { IrColor::rgb(0.17, 0.17, 0.18) } else { IrColor::rgb(0.90, 0.90, 0.92) }
+            }
+            // Separator
+            "separator" => {
+                if dark { IrColor::rgba(0.33, 0.33, 0.35, 0.6) } else { IrColor::rgba(0.60, 0.60, 0.62, 0.6) }
+            }
+            "opaqueSeparator" => {
+                if dark { IrColor::rgb(0.33, 0.33, 0.35) } else { IrColor::rgb(0.78, 0.78, 0.80) }
+            }
+            // System colors (same in both modes for brand colors)
+            "systemBlue" => IrColor::rgb(0.04, 0.52, 1.0),
+            "systemGreen" => IrColor::rgb(0.20, 0.78, 0.35),
+            "systemIndigo" => IrColor::rgb(0.35, 0.34, 0.84),
+            "systemOrange" => IrColor::rgb(1.0, 0.58, 0.0),
+            "systemPink" => IrColor::rgb(1.0, 0.18, 0.33),
+            "systemPurple" => IrColor::rgb(0.69, 0.32, 0.87),
+            "systemRed" => IrColor::rgb(1.0, 0.23, 0.19),
+            "systemTeal" => IrColor::rgb(0.19, 0.67, 0.78),
+            "systemYellow" => IrColor::rgb(1.0, 0.80, 0.0),
+            "systemGray" => IrColor::rgb(0.56, 0.56, 0.58),
+            "systemGray2" => IrColor::rgb(0.68, 0.68, 0.70),
+            "systemGray3" => IrColor::rgb(0.60, 0.60, 0.62),
+            "systemGray4" => IrColor::rgb(0.58, 0.58, 0.60),
+            "systemGray5" => IrColor::rgb(0.48, 0.48, 0.50),
+            "systemGray6" => IrColor::rgb(0.44, 0.44, 0.46),
+            _ => IrColor::rgb(0.5, 0.5, 0.5), // fallback
         }
     }
 }
@@ -154,6 +242,11 @@ pub enum Modifier {
     ClipShape,              // simplification: just clip
     ImageScale(String),
     AspectRatio(Option<f32>),
+    // New modifiers for Phase 1
+    Fill(IrColor),
+    Overlay(Box<ViewNode>),
+    Shadow { color: IrColor, radius: f32, x: f32, y: f32 },
+    Stroke { color: IrColor, line_width: f32 },
     Unknown(String),        // preserves name, renders nothing
 }
 
@@ -200,6 +293,7 @@ pub enum ViewKind {
     NavigationStack { title: Option<String> },
     NavigationView  { title: Option<String> },
     TabView,
+    LazyVGrid { columns: Vec<GridItem> },  // Phase 1: LazyVGrid support
     Spacer    { min_length: Option<f32> },
     Divider,
     ForEach   { count: usize },      // simplified: just repeat children count times
@@ -211,6 +305,8 @@ pub enum ViewKind {
     Toggle    { label: String, value: bool },
     Label     { title: String, system_image: String },
     ProgressView { value: Option<f32>, label: Option<String> },
+    // Color view (Phase 1: Color.x / Color.x.opacity(n))
+    Color     { color: IrColor },
     // Shapes
     Circle,
     Rectangle,
@@ -220,6 +316,14 @@ pub enum ViewKind {
     IfElse    { condition: bool },
     // Fallback for unrecognised views
     Unsupported { name: String },
+}
+
+/// Grid item for LazyVGrid
+#[derive(Debug, Clone)]
+pub struct GridItem {
+    pub flexible: bool,
+    pub min_size: Option<f32>,
+    pub max_size: Option<f32>,
 }
 
 /// A single node in the view tree.

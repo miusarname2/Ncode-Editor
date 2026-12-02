@@ -25,8 +25,8 @@ impl DeviceProfile {
     /// Compute the display scale so the device fits inside the available
     /// canvas area, never exceeding 1:1.
     pub fn scale(&self, available_w: f32, available_h: f32) -> f32 {
-        let total_w = self.logical_width  + self.bezel * 2.0;
-        let total_h = self.logical_height + self.bezel * 2.0 + self.safe_top + self.safe_bottom;
+        let total_w = self.logical_width + self.bezel * 2.0;
+        let total_h = self.logical_height + self.bezel * 2.0;
         let sw = available_w / total_w;
         let sh = available_h / total_h;
         sw.min(sh).min(1.0).max(0.1)
@@ -39,7 +39,7 @@ pub const PROFILES: &[DeviceProfile] = &[
         name: "iPhone SE (3rd gen)",
         logical_width: 375.0,
         logical_height: 667.0,
-        corner_radius: 14.0,
+        corner_radius: 0.0,
         notch: Notch::HomeButton,
         safe_top: 20.0,
         safe_bottom: 0.0,
@@ -49,7 +49,7 @@ pub const PROFILES: &[DeviceProfile] = &[
         name: "iPhone 15",
         logical_width: 393.0,
         logical_height: 852.0,
-        corner_radius: 47.0,
+        corner_radius: 55.0,
         notch: Notch::DynamicIsland,
         safe_top: 59.0,
         safe_bottom: 34.0,
@@ -59,7 +59,7 @@ pub const PROFILES: &[DeviceProfile] = &[
         name: "iPhone 15 Pro",
         logical_width: 393.0,
         logical_height: 852.0,
-        corner_radius: 47.0,
+        corner_radius: 55.0,
         notch: Notch::DynamicIsland,
         safe_top: 59.0,
         safe_bottom: 34.0,
@@ -69,11 +69,31 @@ pub const PROFILES: &[DeviceProfile] = &[
         name: "iPhone 15 Pro Max",
         logical_width: 430.0,
         logical_height: 932.0,
-        corner_radius: 50.0,
+        corner_radius: 55.0,
         notch: Notch::DynamicIsland,
         safe_top: 59.0,
         safe_bottom: 34.0,
         bezel: 11.0,
+    },
+    DeviceProfile {
+        name: "iPhone 16 Pro",
+        logical_width: 402.0,
+        logical_height: 874.0,
+        corner_radius: 55.0,
+        notch: Notch::DynamicIsland,
+        safe_top: 62.0,
+        safe_bottom: 34.0,
+        bezel: 10.0,
+    },
+    DeviceProfile {
+        name: "iPhone 16 Pro Max",
+        logical_width: 440.0,
+        logical_height: 956.0,
+        corner_radius: 55.0,
+        notch: Notch::DynamicIsland,
+        safe_top: 62.0,
+        safe_bottom: 34.0,
+        bezel: 10.0,
     },
     DeviceProfile {
         name: "iPad (10th gen)",

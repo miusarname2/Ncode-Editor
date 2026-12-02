@@ -410,11 +410,6 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
             } else {
                 "Show Navigator"
             };
-            let insp_label = if state.ide.inspector_visible {
-                "Hide Inspector"
-            } else {
-                "Show Inspector"
-            };
             let term_label = if state.ide.terminal_visible {
                 "Hide Terminal"
             } else {
@@ -426,12 +421,6 @@ fn build_menu_items<'a>(state: &State, kind: MenuKind) -> Vec<Element<'a, Messag
                     display_shortcut("Ctrl+B"),
                     Some(Message::IdeToggleSidebar),
                     Some(assets::ICON_SIDEBAR_TOGGLE_SVG),
-                ),
-                menu_item(
-                    insp_label.into(),
-                    String::new(),
-                    Some(Message::IdeToggleInspector),
-                    Some(assets::ICON_CANVAS_TOGGLE_SVG),
                 ),
                 menu_item(
                     term_label.into(),

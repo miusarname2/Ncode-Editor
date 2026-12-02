@@ -5,7 +5,7 @@ use crate::services::{devices, dialogs, git, project_kind, swiftui, terminal};
 use crate::templates::PlatformTab;
 use crate::views::ide::workspace;
 use crate::views::{clone_dialog, project_wizard, welcome};
-use iced::widget::{mouse_area, text_editor};
+use iced::widget::text_editor;
 use iced::{clipboard, keyboard, mouse, window, Element, Event, Point, Size, Subscription, Task};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -377,8 +377,6 @@ pub struct IdeState {
     pub settings_tab: IdeTab,
     pub build_settings_filter: String,
     pub build_settings_scope: usize,
-    pub inspector_visible: bool,
-    pub inspector_tab: usize,
     pub current_extension: String,
     pub current_file_name: String,
     pub has_item_swift: bool,
@@ -448,6 +446,8 @@ pub struct IdeState {
     pub selected_device_idx: usize,
     pub device_picker_open: bool,
     pub swiftui_preview: Option<swiftui::ir::ParseResult>,
+    // Canvas appearance (dark/light mode)
+    pub canvas_dark_mode: bool,
 }
 
 impl IdeState {
@@ -525,8 +525,6 @@ impl IdeState {
             settings_tab: IdeTab::General,
             build_settings_filter: String::new(),
             build_settings_scope: 3, // Combined
-            inspector_visible: false,
-            inspector_tab: 0,
             current_extension,
             current_file_name,
             has_item_swift: has_swift_data,
@@ -589,6 +587,7 @@ impl IdeState {
             selected_device_idx: devices::DEFAULT_PROFILE_IDX,
             device_picker_open: false,
             swiftui_preview,
+            canvas_dark_mode: true,
         }
     }
 
@@ -1411,12 +1410,10 @@ pub enum Message {
     IdeToggleGotoLine,
     IdeGotoLineChanged(String),
     IdeGotoLineSubmit,
-    // Open Quickly & Inspector & Project/Target Scope
+    // Open Quickly & Symbols
     IdeToggleOpenQuickly,
     IdeOpenQuicklyChanged(String),
     IdeOpenQuicklySubmit,
-    IdeToggleInspector,
-    IdeInspectorTab(usize),
     IdeProjectScope(ProjectScope),
     IdeProjectTab(ProjectTab),
     IdeBuildSettingsFilterChanged(String),
@@ -1467,6 +1464,7 @@ pub enum Message {
     IdeCloseDevicePicker,
     IdeUndo,
     IdeRedo,
+    IdeToggleCanvasAppearance,
 }
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -2167,12 +2165,6 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.ide.open_file_path(first);
             }
         }
-        Message::IdeToggleInspector => {
-            state.ide.inspector_visible = !state.ide.inspector_visible;
-        }
-        Message::IdeInspectorTab(idx) => {
-            state.ide.inspector_tab = idx;
-        }
         Message::IdeProjectScope(scope) => {
             state.ide.project_scope = scope;
         }
@@ -2557,6 +2549,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.ide.refresh_swiftui_preview();
             }
         }
+        Message::IdeToggleCanvasAppearance => {
+            state.ide.canvas_dark_mode = !state.ide.canvas_dark_mode;
+        }
     }
 
     Task::none()
@@ -2611,16 +2606,12 @@ pub fn subscription(state: &State) -> Subscription<Message> {
 }
 
 pub fn view(state: &State) -> Element<'_, Message> {
-    let content = match state.screen {
+    match state.screen {
         Screen::Welcome => welcome::view(state),
         Screen::Clone => clone_dialog::view(state),
         Screen::NewProjectWizard => project_wizard::view(state),
         Screen::Ide => workspace::view(state),
-    };
-
-    mouse_area(content)
-        .on_press(Message::DragWindow)
-        .into()
+    }
 }
 
 fn push_recent(state: &mut State, path: PathBuf, kind: RecentKind) {

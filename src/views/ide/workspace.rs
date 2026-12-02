@@ -41,9 +41,6 @@ pub fn view(state: &State) -> Element<'_, Message> {
             .push(vertical_splitter(SplitterKind::Sidebar));
     }
     workspace_row = workspace_row.push(view_center_content(state));
-    if state.ide.inspector_visible {
-        workspace_row = workspace_row.push(view_right_inspector(state));
-    }
 
     let mut content_col = column![];
     if state.ide.menu_bar_expanded {
@@ -280,14 +277,15 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         .project_kind
         .as_ref()
         .map(|d| d.primary.is_swift())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || state.ide.current_extension == "swift";
 
     let selected_profile = crate::services::devices::PROFILES
         .get(state.ide.selected_device_idx)
         .unwrap_or_else(crate::services::devices::default_profile);
 
-    let target_label: String = if is_swift || state.ide.project_kind.is_none() {
-        selected_profile.name.into()
+    let detected_cmd = if is_swift || state.ide.project_kind.is_none() {
+        None
     } else {
         let root = state
             .ide
@@ -295,14 +293,32 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
             .as_deref()
             .unwrap_or_else(|| std::path::Path::new("."));
         let kind_ref = state.ide.project_kind.as_ref().map(|d| &d.primary);
-        crate::services::terminal::detect_run_command(
+        let cmd = crate::services::terminal::detect_run_command(
             root,
             state.ide.selected_path.as_ref(),
             kind_ref,
-        )
+        );
+        if cmd.starts_with("Write-Output") {
+            None
+        } else {
+            Some(cmd)
+        }
     };
 
-    let target_icon = if is_swift || state.ide.project_kind.is_none() {
+    let show_device_target = detected_cmd.is_none();
+    let target_label: String = match detected_cmd {
+        Some(cmd) => {
+            if cmd.chars().count() > 26 {
+                let short: String = cmd.chars().take(25).collect();
+                format!("{short}…")
+            } else {
+                cmd
+            }
+        }
+        None => selected_profile.name.into(),
+    };
+
+    let target_icon = if show_device_target {
         svg(svg::Handle::from_memory(assets::ICON_IPHONE_BLUE_SVG))
             .width(10)
             .height(14)
@@ -312,7 +328,7 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
             .height(13)
     };
 
-    let target_press_msg = if is_swift || state.ide.project_kind.is_none() {
+    let target_press_msg = if show_device_target {
         Message::IdeToggleDevicePicker
     } else {
         Message::IdeRunProject
@@ -501,13 +517,13 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     .style(theme::action_row_style)
     .on_press(Message::IdeToggleTerminal);
 
-    let inspector_btn = button(
+    let preview_btn = button(
         center(
             svg(svg::Handle::from_memory(assets::ICON_CANVAS_TOGGLE_SVG))
                 .width(15)
                 .height(13)
                 .style(move |_theme, _status| svg::Style {
-                    color: Some(if state.ide.inspector_visible {
+                    color: Some(if state.ide.canvas_visible {
                         theme::ACCENT_BLUE
                     } else {
                         theme::TEXT_MUTED
@@ -519,7 +535,7 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     )
     .padding(0)
     .style(theme::action_row_style)
-    .on_press(Message::IdeToggleInspector);
+    .on_press(Message::IdeToggleCanvas);
 
     // ── Right window controls ──────────────────────────────────────────────
     let mut right_window_controls = row![settings_icon_btn(Message::IdeSelectProjectRoot)]
@@ -542,7 +558,8 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
         divider(),
         scheme_block,
         run_cluster,
-        space().width(Length::Fill),
+        mouse_area(space().width(Length::Fill).height(26))
+            .on_press(Message::DragWindow),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -550,13 +567,14 @@ fn view_top_toolbar(state: &State) -> Element<'_, Message> {
     if show_status_pill {
         toolbar_row = toolbar_row
             .push(status_pill)
-            .push(space().width(Length::Fill));
+            .push(mouse_area(space().width(Length::Fill).height(26))
+                .on_press(Message::DragWindow));
     }
 
     toolbar_row = toolbar_row
         .push(open_quickly_btn)
         .push(terminal_btn)
-        .push(inspector_btn)
+        .push(preview_btn)
         .push(divider());
 
     container(
@@ -2417,28 +2435,6 @@ fn view_code_editor_and_canvas(state: &State) -> Element<'_, Message> {
         );
     }
 
-    breadcrumb_row = breadcrumb_row.push(
-        button(
-            center(
-                svg(svg::Handle::from_memory(assets::ICON_CANVAS_TOGGLE_SVG))
-                    .width(15)
-                    .height(13)
-                    .style(move |_theme, _status| svg::Style {
-                        color: Some(if state.ide.canvas_visible {
-                            theme::ACCENT_BLUE
-                        } else {
-                            theme::TEXT_MUTED
-                        }),
-                    }),
-            )
-            .width(24)
-            .height(20),
-        )
-        .padding(0)
-        .style(theme::action_row_style)
-        .on_press(Message::IdeToggleCanvas),
-    );
-
     let breadcrumb_bar = breadcrumb_row.padding(padding::left(14).right(14).top(6).bottom(6));
 
     // Single-widget fast Gutter using pre-cached text (zero allocation per frame)
@@ -2655,7 +2651,7 @@ fn view_canvas_simulator(
     } else {
         0.0
     };
-    let right_offset = if state.ide.inspector_visible { 240.0 } else { 0.0 };
+    let right_offset = 0.0;
     let center_w = (state.ide.window_size.width - left_offset - right_offset).max(260.0);
     let canvas_w = (center_w * (portion as f32 / 100.0) - 36.0).max(160.0);
     let top_chrome = if state.ide.menu_bar_expanded { 68.0 } else { 40.0 };
@@ -2667,21 +2663,59 @@ fn view_canvas_simulator(
     let screen_radius = (profile.corner_radius * scale).max(6.0);
     let bezel_pad = (profile.bezel * scale * 0.45).max(3.0);
 
-    // Top notch / Dynamic Island / status area
-    let top_chrome_el: Element<'_, Message> = match profile.notch {
+    // Status bar text color (white for dark mode, black for light mode)
+    let status_text_color = if state.ide.canvas_dark_mode { Color::WHITE } else { Color::BLACK };
+
+    // iOS Status Bar (inside safe_top area)
+    let status_bar = container(
+        row![
+            // Left: Time
+            text("9:41")
+                .size((11.0 * scale).max(8.0))
+                .font(theme::semibold_font())
+                .color(status_text_color),
+            space().width(Length::Fill),
+            // Center: Dynamic Island / Notch indicator (handled by notch-specific chrome)
+            space().width(Length::Fill),
+            // Right: Signal / WiFi / Battery
+            row![
+                text("5G")
+                    .size((9.0 * scale).max(7.0))
+                    .font(theme::semibold_font())
+                    .color(status_text_color),
+                space().width((4.0 * scale).max(2.0)),
+                // Battery icon (simplified)
+                container(space().width((22.0 * scale).max(14.0)).height((10.0 * scale).max(6.0)))
+                    .style(move |_theme| container::Style {
+                        border: Border {
+                            width: 1.0,
+                            radius: (2.0 * scale).max(1.0).into(),
+                            color: status_text_color,
+                        },
+                        ..container::Style::default()
+                    }),
+            ]
+            .spacing(0)
+            .align_y(Alignment::Center),
+        ]
+        .align_y(Alignment::Center)
+        .padding([0, (16.0 * scale).max(8.0) as u16]),
+    )
+    .height((profile.safe_top * scale).max(20.0))
+    .width(Length::Fill);
+
+    // Top notch / Dynamic Island / status area (below status bar)
+    let notch_chrome_el: Element<'_, Message> = match profile.notch {
         Notch::DynamicIsland => {
             let iw = (116.0 * scale).max(46.0);
             let ih = (30.0 * scale).max(12.0);
-            column![
-                space().height((10.0 * scale).max(4.0)),
-                container(space().width(iw).height(ih)).style(move |_theme| container::Style {
+            container(space().width(iw).height(ih))
+                .style(move |_theme| container::Style {
                     background: Some(Background::Color(Color::BLACK)),
                     border: border::rounded(ih / 2.0),
                     ..container::Style::default()
-                }),
-            ]
-            .align_x(Alignment::Center)
-            .into()
+                })
+                .into()
         }
         Notch::Notch => {
             let nw = (130.0 * scale).max(52.0);
@@ -2694,12 +2728,14 @@ fn view_canvas_simulator(
                 })
                 .into()
         }
-        Notch::HomeButton | Notch::None => space().height((12.0 * scale).max(6.0)).into(),
+        Notch::HomeButton | Notch::None => space().height((4.0 * scale).max(2.0)).into(),
     };
+
+    let top_chrome_el: Element<'_, Message> = column![status_bar, notch_chrome_el].into();
 
     // Live SwiftUI AST rendering
     let rendered_body: Element<'_, Message> = if let Some(ref parsed) = state.ide.swiftui_preview {
-        container(crate::services::swiftui::render::render(parsed, scale, true))
+        container(crate::services::swiftui::render::render(parsed, scale, state.ide.canvas_dark_mode))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(iced::alignment::Horizontal::Center)
@@ -2766,16 +2802,19 @@ fn view_canvas_simulator(
         .width(Length::Fill)
         .height(Length::Fill);
 
+    // iOS-accurate screen background: OLED black for dark, systemGroupedBackground for light
+    let screen_bg = if state.ide.canvas_dark_mode {
+        Color::BLACK
+    } else {
+        Color::from_rgb(242.0 / 255.0, 242.0 / 255.0, 247.0 / 255.0)
+    };
+
     let phone_screen = container(phone_screen_content)
         .width(screen_w)
         .height(screen_h)
         .clip(true)
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgb(
-                24.0 / 255.0,
-                25.0 / 255.0,
-                28.0 / 255.0,
-            ))),
+            background: Some(Background::Color(screen_bg)),
             border: border::rounded(screen_radius),
             ..container::Style::default()
         });
@@ -2814,6 +2853,16 @@ fn view_canvas_simulator(
         "Live".to_string()
     };
 
+    let appearance_btn = button(
+        text(if state.ide.canvas_dark_mode { "Dark" } else { "Light" })
+            .size(10.5)
+            .font(theme::semibold_font())
+            .color(theme::TEXT_PRIMARY),
+    )
+    .padding([2, 8])
+    .style(theme::action_row_style)
+    .on_press(Message::IdeToggleCanvasAppearance);
+
     let bottom_controls = row![
         row![
             svg(svg::Handle::from_memory(assets::ICON_PLAY_SVG))
@@ -2829,6 +2878,8 @@ fn view_canvas_simulator(
         .spacing(5)
         .align_y(Alignment::Center),
         space().width(Length::Fill),
+        appearance_btn,
+        space().width(12),
         text(format!("Line: {} Col: {}", line, col)).size(10.5).color(theme::TEXT_MUTED),
     ]
     .align_y(Alignment::Center)
@@ -3366,59 +3417,64 @@ fn view_unsaved_confirm_modal(state: &State) -> Element<'_, Message> {
 
 fn view_swift_missing_modal<'a>() -> Element<'a, Message> {
     let logo = svg(svg::Handle::from_memory(crate::assets::NCODE_LOGO_SVG))
-        .width(48)
-        .height(48);
+        .width(28)
+        .height(28);
 
     let card = container(
         column![
-            center(logo).width(Length::Fill),
-            text("Swift Is Not Installed")
-                .size(14)
-                .font(theme::semibold_font())
-                .color(theme::TEXT_PRIMARY)
-                .align_x(iced::alignment::Horizontal::Center)
-                .width(Length::Fill),
-            container(
-                text("Ncode needs Swift to build and run Swift projects. You can still edit code without it.")
-                    .size(12)
-                    .color(theme::TEXT_MUTED)
-                    .align_x(iced::alignment::Horizontal::Center)
-            )
-            .max_width(320)
-            .width(Length::Fill),
+            row![
+                logo,
+                column![
+                    text("Swift Not Found")
+                        .size(13)
+                        .font(theme::semibold_font())
+                        .color(theme::TEXT_PRIMARY),
+                    text("Required to build and run Swift apps. Editing still works.")
+                        .size(11)
+                        .color(theme::TEXT_MUTED),
+                ]
+                .spacing(2),
+                space().width(Length::Fill),
+                button(text("×").size(14).color(theme::TEXT_MUTED))
+                    .padding([0, 6])
+                    .style(theme::action_row_style)
+                    .on_press(Message::SwiftInstallDismissed),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8),
             row![
                 space().width(Length::Fill),
-                button(text("Not Now").size(12).color(theme::TEXT_PRIMARY))
-                    .padding([6, 14])
+                button(text("Not Now").size(11.5).color(theme::TEXT_PRIMARY))
+                    .padding([4, 11])
                     .style(theme::secondary_button_style)
                     .on_press(Message::SwiftInstallDismissed),
                 button(
                     text("Install Swift…")
-                        .size(12)
+                        .size(11.5)
                         .font(theme::semibold_font())
                         .color(Color::WHITE)
                 )
-                .padding([6, 14])
+                .padding([4, 11])
                 .style(theme::primary_button_style)
                 .on_press(Message::SwiftInstallOpenWebsite),
             ]
             .spacing(8),
         ]
-        .spacing(16)
-        .padding([20, 24]),
+        .spacing(10)
+        .padding([14, 16]),
     )
-    .width(380)
+    .width(310)
     .style(|_theme| container::Style {
         background: Some(Background::Color(Color::from_rgba(
-            34.0 / 255.0,
-            36.0 / 255.0,
-            44.0 / 255.0,
+            28.0 / 255.0,
+            30.0 / 255.0,
+            38.0 / 255.0,
             0.96,
         ))),
         border: Border {
-            radius: 12.0.into(),
+            radius: 10.0.into(),
             width: 1.0,
-            color: theme::BORDER_SUBTLE,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
         },
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.6),
@@ -3432,7 +3488,7 @@ fn view_swift_missing_modal<'a>() -> Element<'a, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.38))),
             ..container::Style::default()
         })
         .into()
@@ -3556,122 +3612,6 @@ fn context_menu_divider<'a>() -> Element<'a, Message> {
         .padding([2, 6])
         .style(|_theme| container::Style {
             background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))),
-            ..container::Style::default()
-        })
-        .into()
-}
-
-fn view_right_inspector(state: &State) -> Element<'_, Message> {
-    let tab_bar = container(
-        row![
-            button(text("File").size(11).color(if state.ide.inspector_tab == 0 { theme::ACCENT_BLUE } else { theme::TEXT_MUTED }))
-                .padding([4, 10])
-                .style(theme::action_row_style)
-                .on_press(Message::IdeInspectorTab(0)),
-            button(text("Symbols").size(11).color(if state.ide.inspector_tab == 1 { theme::ACCENT_BLUE } else { theme::TEXT_MUTED }))
-                .padding([4, 10])
-                .style(theme::action_row_style)
-                .on_press(Message::IdeInspectorTab(1)),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([4, 10])
-    .style(|_theme| container::Style {
-        border: Border {
-            width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-            ..Border::default()
-        },
-        ..container::Style::default()
-    });
-
-    let body: Element<'_, Message> = if state.ide.inspector_tab == 1 {
-        let mut sym_col = column![].spacing(3).padding([8, 10]);
-        if state.ide.active_symbols.is_empty() {
-            sym_col = sym_col.push(text("No symbols").size(11.5).color(theme::TEXT_MUTED));
-        } else {
-            for (sym, line) in &state.ide.active_symbols {
-                let target_line = *line;
-                let path_opt = state.ide.selected_path.clone();
-                let btn = button(
-                    row![
-                        text(sym).size(11.5).color(theme::TEXT_PRIMARY),
-                        space().width(Length::Fill),
-                        text(format!(":{line}")).size(10).color(theme::TEXT_MUTED),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(|_theme, status| sidebar_item_style(false, status));
-                let btn = if let Some(p) = path_opt {
-                    btn.on_press(Message::IdeJumpToIssue(p, target_line))
-                } else {
-                    btn
-                };
-                sym_col = sym_col.push(btn);
-            }
-        }
-        scrollable(sym_col).height(Length::Fill).into()
-    } else if state.ide.selected_path.is_none() && !state.ide.show_project_settings {
-        center(text("No Selection").size(12.5).color(theme::TEXT_MUTED))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    } else {
-        let name = if state.ide.show_project_settings {
-            &state.ide.project_name
-        } else {
-            &state.ide.current_file_name
-        };
-        let full_path = state
-            .ide
-            .selected_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "In-Memory".into());
-
-        scrollable(
-            column![
-                text("Identity and Type").size(11.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
-                row![
-                    text("Name").size(11).color(theme::TEXT_MUTED).width(70),
-                    text(name).size(11).color(theme::TEXT_PRIMARY),
-                ],
-                row![
-                    text("Full Path").size(11).color(theme::TEXT_MUTED).width(70),
-                    text(full_path).size(10.5).color(theme::TEXT_MUTED),
-                ],
-                context_menu_divider(),
-                text("Text Settings").size(11.5).font(theme::semibold_font()).color(theme::TEXT_PRIMARY),
-                row![
-                    text("Indent Using").size(11).color(theme::TEXT_MUTED).width(85),
-                    text("Spaces (4)").size(11).color(theme::TEXT_PRIMARY),
-                ],
-                row![
-                    text("Encoding").size(11).color(theme::TEXT_MUTED).width(85),
-                    text("UTF-8").size(11).color(theme::TEXT_PRIMARY),
-                ],
-            ]
-            .spacing(8)
-            .padding([12, 12]),
-        )
-        .height(Length::Fill)
-        .into()
-    };
-
-    container(column![tab_bar, body].height(Length::Fill))
-        .width(235)
-        .height(Length::Fill)
-        .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgb(28.0 / 255.0, 30.0 / 255.0, 34.0 / 255.0))),
-            border: Border {
-                radius: border::bottom_right(theme::WINDOW_RADIUS),
-                width: 1.0,
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-            },
             ..container::Style::default()
         })
         .into()

@@ -7,28 +7,48 @@ use super::ir::*;
 use crate::app::Message;
 use crate::theme;
 use iced::border;
-use iced::widget::{column, container, progress_bar, row, rule, scrollable, space, stack, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::widget::{
+    button, column, container, progress_bar, row, rule, scrollable, space, stack, text, text_input,
+};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector};
+use std::collections::HashMap;
 
+/// Interactive state held by the IDE for live simulator controls.
+#[derive(Debug, Clone, Default)]
+pub struct PreviewState {
+    pub toggles: HashMap<String, bool>,
+    pub text_fields: HashMap<String, String>,
+    pub last_tap: Option<String>,
+}
 
 // ─── Public entry point ───────────────────────────────────────────────────────
 
 /// Render a `ParseResult` into an `iced::Element`.
 /// `scale` is computed by `DeviceProfile::scale(available_w, available_h)`.
-pub fn render<'a>(result: &'a ParseResult, scale: f32, dark: bool) -> Element<'a, Message> {
-    let ctx = Ctx { scale, dark };
+pub fn render<'a>(
+    result: &'a ParseResult,
+    scale: f32,
+    dark: bool,
+    preview: &'a PreviewState,
+) -> Element<'a, Message> {
+    let ctx = Ctx {
+        scale,
+        dark,
+        preview,
+    };
     render_node(&result.root, ctx, None)
 }
 
 // ─── Rendering context ────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
-struct Ctx {
+struct Ctx<'a> {
     scale: f32,
     dark: bool,
+    preview: &'a PreviewState,
 }
 
-impl Ctx {
+impl<'a> Ctx<'a> {
     fn px(&self, v: f32) -> f32 { (v * self.scale).max(1.0) }
     fn sz(&self, v: f32) -> f32 { (v * self.scale).max(6.0) }
 
@@ -37,7 +57,11 @@ impl Ctx {
     }
 
     fn default_fg(&self) -> Color {
-        if self.dark { theme::TEXT_PRIMARY } else { Color::from_rgb(0.1, 0.1, 0.1) }
+        if self.dark {
+            Color::from_rgb(0.95, 0.95, 0.97)
+        } else {
+            Color::from_rgb(0.08, 0.08, 0.10)
+        }
     }
 
     fn default_bg(&self) -> Color {
@@ -81,12 +105,30 @@ impl Ctx {
 
 // ─── Node renderer ────────────────────────────────────────────────────────────
 
-fn render_node<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> Element<'a, Message> {
-    let base = render_kind(node, ctx, parent_axis);
-    apply_modifiers(base, &node.modifiers, ctx)
+fn context_for_node<'a>(node: &ViewNode, mut ctx: Ctx<'a>) -> Ctx<'a> {
+    for m in &node.modifiers {
+        match m {
+            Modifier::Background(c) | Modifier::Fill(c) if c.a >= 0.45 => {
+                let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                if lum > 0.55 {
+                    ctx.dark = false;
+                } else if lum < 0.20 && c.a >= 0.70 {
+                    ctx.dark = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    ctx
 }
 
-fn find_fg_color(modifiers: &[Modifier], ctx: Ctx) -> Option<Color> {
+fn render_node<'a>(node: &'a ViewNode, ctx: Ctx<'a>, parent_axis: Option<Axis>) -> Element<'a, Message> {
+    let child_ctx = context_for_node(node, ctx);
+    let base = render_kind(node, child_ctx, parent_axis);
+    apply_modifiers(base, node, child_ctx, parent_axis)
+}
+
+fn find_fg_color(modifiers: &[Modifier], ctx: Ctx<'_>) -> Option<Color> {
     modifiers.iter().rev().find_map(|m| {
         if let Modifier::ForegroundColor(fc) = m {
             Some(ctx.resolve_color(&fc.resolve(ctx.dark)))
@@ -96,7 +138,7 @@ fn find_fg_color(modifiers: &[Modifier], ctx: Ctx) -> Option<Color> {
     })
 }
 
-fn find_font_size(modifiers: &[Modifier], ctx: Ctx, default_pt: f32) -> f32 {
+fn find_font_size(modifiers: &[Modifier], ctx: Ctx<'_>, default_pt: f32) -> f32 {
     modifiers
         .iter()
         .rev()
@@ -130,7 +172,7 @@ fn find_image_scale(modifiers: &[Modifier]) -> Option<&str> {
     })
 }
 
-fn image_scale_size(scale: &str, default_pt: f32, ctx: Ctx) -> f32 {
+fn image_scale_size(scale: &str, default_pt: f32, ctx: Ctx<'_>) -> f32 {
     let pt = match scale {
         "large" => 28.0,
         "medium" => 20.0,
@@ -140,11 +182,21 @@ fn image_scale_size(scale: &str, default_pt: f32, ctx: Ctx) -> f32 {
     ctx.sz(pt)
 }
 
-fn render_children<'a>(children: &'a [ViewNode], ctx: Ctx, axis: Option<Axis>) -> Vec<Element<'a, Message>> {
+fn render_children<'a>(children: &'a [ViewNode], ctx: Ctx<'a>, axis: Option<Axis>) -> Vec<Element<'a, Message>> {
     children.iter().map(|c| render_node(c, ctx, axis)).collect()
 }
 
-fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> Element<'a, Message> {
+fn collect_grid_items<'a>(children: &'a [ViewNode], out: &mut Vec<&'a ViewNode>) {
+    for c in children {
+        if matches!(c.kind, ViewKind::ForEach { .. } | ViewKind::Group) {
+            collect_grid_items(&c.children, out);
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx<'a>, parent_axis: Option<Axis>) -> Element<'a, Message> {
     match &node.kind {
         // ── Containers ───────────────────────────────────────────────────
         ViewKind::VStack { alignment, spacing } => {
@@ -165,9 +217,12 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> E
         }
 
         ViewKind::ZStack { .. } => {
-            // Use iced::widget::stack for true overlay rendering (centers children by default)
+            // Use iced::widget::stack for true overlay rendering filling available space
             let children = render_children(&node.children, ctx, parent_axis);
-            stack(children).width(Length::Fill).into()
+            stack(children)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         }
 
         ViewKind::ScrollView => {
@@ -180,9 +235,17 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> E
 
         // Phase 1: Color view (Color.x / Color.x.opacity(n))
         ViewKind::Color { color } => {
+            let opacity_v = node
+                .modifiers
+                .iter()
+                .rev()
+                .find_map(|m| if let Modifier::Opacity(o) = m { Some(*o) } else { None })
+                .unwrap_or(1.0);
+            let mut col = ctx.resolve_color(color);
+            col.a = (col.a * opacity_v).clamp(0.0, 1.0);
             container(space().width(Length::Fill).height(Length::Fill))
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(ctx.resolve_color(color))),
+                    background: Some(Background::Color(col)),
                     ..container::Style::default()
                 })
                 .width(Length::Fill)
@@ -193,15 +256,21 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> E
         // Phase 1: LazyVGrid with GridItem(.flexible())
         ViewKind::LazyVGrid { columns } => {
             let cols = columns.len().max(1).min(4);
-            let children_count = node.children.len();
+            let mut flat_items = Vec::new();
+            collect_grid_items(&node.children, &mut flat_items);
+            let children_count = flat_items.len();
             let mut rows = Vec::new();
             let mut i = 0;
             while i < children_count {
                 let mut row_children = Vec::new();
                 for _ in 0..cols {
                     if i < children_count {
-                        row_children.push(render_node(&node.children[i], ctx, Some(Axis::Horizontal)));
+                        let cell = container(render_node(flat_items[i], ctx, Some(Axis::Horizontal)))
+                            .width(Length::Fill);
+                        row_children.push(cell.into());
                         i += 1;
+                    } else {
+                        row_children.push(space().width(Length::Fill).into());
                     }
                 }
                 rows.push(row(row_children).spacing(ctx.px(8.0)).width(Length::Fill).into());
@@ -216,21 +285,84 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> E
             } else {
                 Color::from_rgba(0.0, 0.0, 0.0, 0.08)
             };
-            let mut col = column([]).spacing(1).width(Length::Fill);
+            let mut col = column([]).spacing(ctx.px(14.0)).width(Length::Fill).padding([
+                ctx.px(8.0) as u16,
+                ctx.px(14.0) as u16,
+            ]);
             for child in &node.children {
-                let row_el = container(render_node(child, ctx, parent_axis))
-                    .width(Length::Fill)
-                    .padding([ctx.px(10.0) as u16, ctx.px(16.0) as u16])
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(row_bg)),
-                        border: Border {
-                            width: 0.5,
-                            color: border_color,
-                            ..Border::default()
-                        },
-                        ..container::Style::default()
-                    });
-                col = col.push(row_el);
+                if let ViewKind::Section { header, footer } = &child.kind {
+                    let mut sec = column([]).spacing(ctx.px(4.0)).width(Length::Fill);
+                    if let Some(h) = header {
+                        sec = sec.push(
+                            container(
+                                text(h.to_uppercase())
+                                    .size(ctx.sz(11.0))
+                                    .color(ctx.ios_secondary_label()),
+                            )
+                            .padding([ctx.px(2.0) as u16, ctx.px(8.0) as u16]),
+                        );
+                    }
+                    let mut card_rows = column([]).spacing(0).width(Length::Fill);
+                    let n_rows = child.children.len();
+                    for (idx, item) in child.children.iter().enumerate() {
+                        card_rows = card_rows.push(
+                            container(render_node(item, ctx, parent_axis))
+                                .width(Length::Fill)
+                                .padding([ctx.px(10.0) as u16, ctx.px(14.0) as u16]),
+                        );
+                        if idx + 1 < n_rows {
+                            card_rows = card_rows.push(
+                                container(space().width(Length::Fill).height(0.5)).style(move |_| {
+                                    container::Style {
+                                        background: Some(Background::Color(border_color)),
+                                        ..container::Style::default()
+                                    }
+                                }),
+                            );
+                        }
+                    }
+                    let card_r = ctx.px(10.0);
+                    sec = sec.push(
+                        container(card_rows)
+                            .width(Length::Fill)
+                            .clip(true)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(row_bg)),
+                                border: Border {
+                                    radius: card_r.into(),
+                                    width: 0.5,
+                                    color: border_color,
+                                },
+                                ..container::Style::default()
+                            }),
+                    );
+                    if let Some(f) = footer {
+                        sec = sec.push(
+                            container(
+                                text(f.as_str())
+                                    .size(ctx.sz(11.0))
+                                    .color(ctx.ios_secondary_label()),
+                            )
+                            .padding([ctx.px(2.0) as u16, ctx.px(8.0) as u16]),
+                        );
+                    }
+                    col = col.push(sec);
+                } else {
+                    let card_r = ctx.px(10.0);
+                    let row_el = container(render_node(child, ctx, parent_axis))
+                        .width(Length::Fill)
+                        .padding([ctx.px(10.0) as u16, ctx.px(14.0) as u16])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(row_bg)),
+                            border: Border {
+                                radius: card_r.into(),
+                                width: 0.5,
+                                color: border_color,
+                            },
+                            ..container::Style::default()
+                        });
+                    col = col.push(row_el);
+                }
             }
             scrollable(col).width(Length::Fill).height(Length::Fill).into()
         }
@@ -271,20 +403,41 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> E
                     if let Modifier::NavigationTitle(t) = m { Some(t.as_str()) } else { None }
                 })
             });
+            let sep_col = if ctx.dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.08)
+            };
             let title_bar = if let Some(title) = nav_title {
                 Some(
                     container(
-                        text(title).size(ctx.sz(17.0)).font(theme::semibold_font())
-                            .color(ctx.default_fg())
+                        text(title)
+                            .size(ctx.sz(22.0))
+                            .font(theme::semibold_font())
+                            .color(ctx.default_fg()),
                     )
                     .width(Length::Fill)
-                    .padding([ctx.px(12.0) as u16, ctx.px(16.0) as u16])
+                    .padding([ctx.px(8.0) as u16, ctx.px(16.0) as u16])
+                    .style(move |_| container::Style {
+                        border: Border {
+                            width: 0.5,
+                            color: sep_col,
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
                 )
-            } else { None };
+            } else {
+                None
+            };
             let children = render_children(&node.children, ctx, parent_axis);
-            let mut col = column([]).width(Length::Fill);
-            if let Some(tb) = title_bar { col = col.push(tb); }
-            for c in children { col = col.push(c); }
+            let mut col = column([]).width(Length::Fill).height(Length::Fill);
+            if let Some(tb) = title_bar {
+                col = col.push(tb);
+            }
+            for c in children {
+                col = col.push(c);
+            }
             col.into()
         }
 
@@ -359,74 +512,173 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> E
         }
 
         ViewKind::Button { label } => {
-            // iOS-style button: tinted text with rounded background on press
-            let is_tinted = node.modifiers.iter().any(|m| matches!(m, Modifier::Background(_)));
-            if is_tinted {
-                // Filled/tinted button style
-                let bg = node.modifiers.iter().find_map(|m| {
-                    if let Modifier::Background(c) = m { Some(ctx.resolve_color(c)) } else { None }
-                }).unwrap_or_else(|| ctx.ios_blue());
-                container(
-                    text(label.as_str())
-                        .size(ctx.sz(17.0))
-                        .color(Color::WHITE)
+            let has_bg = node
+                .modifiers
+                .iter()
+                .any(|m| matches!(m, Modifier::Background(_) | Modifier::Fill(_)));
+            let has_pad = node
+                .modifiers
+                .iter()
+                .any(|m| matches!(m, Modifier::Padding(_)));
+            let fill_w = node.modifiers.iter().any(|m| {
+                matches!(
+                    m,
+                    Modifier::Frame {
+                        max_width_infinity: true,
+                        ..
+                    }
                 )
-                .padding([ctx.px(10.0) as u16, ctx.px(20.0) as u16])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(bg)),
-                    border: border::rounded(ctx.px(8.0)),
-                    ..container::Style::default()
-                })
-                .into()
-            } else {
-                // Plain/tinted text button (iOS default)
-                container(
-                    text(label.as_str())
-                        .size(ctx.sz(17.0))
-                        .color(ctx.ios_blue())
-                )
-                .padding([ctx.px(6.0) as u16, ctx.px(12.0) as u16])
-                .into()
+            });
+            let fg = find_fg_color(&node.modifiers, ctx).unwrap_or_else(|| {
+                if has_bg {
+                    Color::WHITE
+                } else {
+                    ctx.ios_blue()
+                }
+            });
+            let mut lbl = text(label.as_str()).size(ctx.sz(16.0)).color(fg);
+            if has_bg {
+                lbl = lbl.font(theme::semibold_font());
             }
-        }
-
-        ViewKind::TextField { placeholder, .. } => {
-            let r = ctx.px(8.0);
-            container(
-                text(placeholder.as_str())
-                    .size(ctx.sz(17.0))
-                    .color(Color::from_rgba(0.6, 0.6, 0.6, 1.0))
-            )
-            .width(Length::Fill)
-            .padding([ctx.px(8.0) as u16, ctx.px(12.0) as u16])
-            .style(move |_| container::Style {
-                border: Border {
-                    radius: r.into(),
-                    width: 1.0,
-                    color: Color::from_rgba(0.6, 0.6, 0.6, 0.4),
-                },
-                ..container::Style::default()
-            })
-            .into()
-        }
-
-        ViewKind::Toggle { label, value } => {
-            let dot_color = if *value {
-                Color::from_rgb(0.19, 0.82, 0.35)
+            let mut inner = container(lbl);
+            if fill_w {
+                inner = inner.width(Length::Fill).align_x(iced::alignment::Horizontal::Center);
+            }
+            let tap_label = label.clone();
+            let mut btn = button(inner)
+                .style(move |_theme, status| {
+                    let bg = match status {
+                        button::Status::Pressed => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+                        button::Status::Hovered => Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
+                        _ => None,
+                    };
+                    button::Style {
+                        background: bg,
+                        border: border::rounded(ctx.px(8.0)),
+                        ..button::Style::default()
+                    }
+                })
+                .on_press(Message::IdePreviewButtonTap(tap_label));
+            if fill_w {
+                btn = btn.width(Length::Fill);
+            }
+            if !has_pad {
+                btn = btn.padding([ctx.px(6.0) as u16, ctx.px(12.0) as u16]);
             } else {
-                Color::from_rgba(0.5, 0.5, 0.5, 0.4)
-            };
+                btn = btn.padding(0);
+            }
+            btn.into()
+        }
+
+        ViewKind::TextField { placeholder, key, .. } => {
+            let val = ctx
+                .preview
+                .text_fields
+                .get(key.as_str())
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            let bind_key = key.clone();
             let r = ctx.px(8.0);
-            row([
-                text(label.as_str()).size(ctx.sz(17.0)).color(ctx.default_fg()).into(),
-                space().width(Length::Fill).into(),
-                container(space().width(ctx.px(26.0)).height(ctx.px(16.0)))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(dot_color)),
-                        border: border::rounded(r),
+            let dark = ctx.dark;
+            text_input(placeholder.as_str(), val)
+                .size(ctx.sz(15.0))
+                .padding([ctx.px(7.0) as u16, ctx.px(10.0) as u16])
+                .style(move |_theme, status| {
+                    let focused = matches!(status, text_input::Status::Focused { .. });
+                    text_input::Style {
+                        background: Background::Color(if dark {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                        } else {
+                            Color::from_rgba(0.0, 0.0, 0.0, 0.04)
+                        }),
+                        border: Border {
+                            radius: r.into(),
+                            width: if focused { 1.2 } else { 0.8 },
+                            color: if focused {
+                                Color::from_rgb(0.04, 0.52, 1.0)
+                            } else {
+                                Color::from_rgba(0.55, 0.55, 0.58, 0.35)
+                            },
+                        },
+                        icon: theme::TEXT_MUTED,
+                        placeholder: Color::from_rgba(0.55, 0.55, 0.58, 0.85),
+                        value: if dark {
+                            Color::from_rgb(0.95, 0.95, 0.97)
+                        } else {
+                            Color::from_rgb(0.08, 0.08, 0.10)
+                        },
+                        selection: theme::ACCENT_BLUE,
+                    }
+                })
+                .on_input(move |s| Message::IdePreviewTextChanged(bind_key.clone(), s))
+                .into()
+        }
+
+        ViewKind::Toggle { label, value, key } => {
+            let is_on = ctx
+                .preview
+                .toggles
+                .get(key.as_str())
+                .copied()
+                .unwrap_or(*value);
+            let track_color = if is_on {
+                Color::from_rgb(0.20, 0.78, 0.35) // iOS #34C759
+            } else if ctx.dark {
+                Color::from_rgba(0.47, 0.47, 0.50, 0.36)
+            } else {
+                Color::from_rgba(0.47, 0.47, 0.50, 0.20)
+            };
+            let track_w = ctx.px(42.0);
+            let track_h = ctx.px(24.0);
+            let knob_sz = ctx.px(20.0);
+            let pad = ctx.px(2.0);
+
+            let mut switch_row = row![].align_y(Alignment::Center).width(Length::Fill);
+            if is_on {
+                switch_row = switch_row.push(space().width(Length::Fill));
+            }
+            switch_row = switch_row.push(
+                container(space().width(knob_sz).height(knob_sz)).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(Color::WHITE)),
+                        border: border::rounded(knob_sz / 2.0),
+                        shadow: Shadow {
+                            color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
+                            offset: Vector::new(0.0, 1.0),
+                            blur_radius: 3.0,
+                        },
                         ..container::Style::default()
-                    })
-                    .into(),
+                    }
+                }),
+            );
+            if !is_on {
+                switch_row = switch_row.push(space().width(Length::Fill));
+            }
+
+            let bind_key = key.clone();
+            let switch_btn = button(
+                container(switch_row)
+                    .width(track_w)
+                    .height(track_h)
+                    .padding(pad)
+                    .align_y(iced::alignment::Vertical::Center)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(track_color)),
+                        border: border::rounded(track_h / 2.0),
+                        ..container::Style::default()
+                    }),
+            )
+            .padding(0)
+            .style(|_theme, _status| button::Style {
+                background: None,
+                ..button::Style::default()
+            })
+            .on_press(Message::IdePreviewToggle(bind_key, !is_on));
+
+            row([
+                text(label.as_str()).size(ctx.sz(16.0)).color(ctx.default_fg()).into(),
+                space().width(Length::Fill).into(),
+                switch_btn.into(),
             ])
             .align_y(Alignment::Center)
             .width(Length::Fill)
@@ -468,23 +720,37 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> E
         }
 
         ViewKind::Rectangle => {
-            container(space().width(ctx.px(80.0)).height(ctx.px(60.0)))
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
-                    ..container::Style::default()
-                })
-                .into()
+            let has_frame_or_fill = node.modifiers.iter().any(|m| {
+                matches!(m, Modifier::Frame { .. } | Modifier::Fill(_) | Modifier::Stroke { .. })
+            });
+            if has_frame_or_fill {
+                space().width(Length::Fill).height(Length::Fill).into()
+            } else {
+                container(space().width(ctx.px(80.0)).height(ctx.px(60.0)))
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
+                        ..container::Style::default()
+                    })
+                    .into()
+            }
         }
 
         ViewKind::RoundedRectangle { corner_radius } => {
-            let r = ctx.px(*corner_radius);
-            container(space().width(ctx.px(80.0)).height(ctx.px(60.0)))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
-                    border: border::rounded(r),
-                    ..container::Style::default()
-                })
-                .into()
+            let has_frame_or_fill = node.modifiers.iter().any(|m| {
+                matches!(m, Modifier::Frame { .. } | Modifier::Fill(_) | Modifier::Stroke { .. })
+            });
+            if has_frame_or_fill {
+                space().width(Length::Fill).height(Length::Fill).into()
+            } else {
+                let r = ctx.px(*corner_radius);
+                container(space().width(ctx.px(80.0)).height(ctx.px(60.0)))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.4))),
+                        border: border::rounded(r),
+                        ..container::Style::default()
+                    })
+                    .into()
+            }
         }
 
         ViewKind::Capsule => {
@@ -509,108 +775,151 @@ fn render_kind<'a>(node: &'a ViewNode, ctx: Ctx, parent_axis: Option<Axis>) -> E
 
 fn apply_modifiers<'a>(
     el: Element<'a, Message>,
-    modifiers: &[Modifier],
-    ctx: Ctx,
+    node: &'a ViewNode,
+    ctx: Ctx<'a>,
+    parent_axis: Option<Axis>,
 ) -> Element<'a, Message> {
+    let modifiers = &node.modifiers;
+    let is_color_view = matches!(node.kind, ViewKind::Color { .. });
+
     // Collect relevant values
     let mut fg: Option<Color> = None;
     let mut bg: Option<Color> = None;
     let mut pad: Option<&IrPadding> = None;
-    let mut font_sz: Option<f32> = None;
-    let mut radius: Option<f32> = None;
+    let mut radius: Option<f32> = match &node.kind {
+        ViewKind::RoundedRectangle { corner_radius } => Some(ctx.px(*corner_radius)),
+        _ => None,
+    };
     let mut opacity: Option<f32> = None;
     let mut width: Option<f32> = None;
     let mut height: Option<f32> = None;
     let mut max_w_fill = false;
     let mut max_h_fill = false;
+    let mut stroke: Option<(Color, f32)> = None;
+    let mut shadow_opt: Option<Shadow> = None;
+    let mut overlays: Vec<&'a ViewNode> = Vec::new();
 
     for m in modifiers {
         match m {
             Modifier::ForegroundColor(fc) => fg = Some(ctx.resolve_color(&fc.resolve(ctx.dark))),
-            Modifier::Background(c)      => bg = Some(ctx.resolve_color(c)),
-            Modifier::Padding(p)         => pad = Some(p),
-            Modifier::Font(f)            => font_sz = Some(ctx.sz(f.size())),
-            Modifier::Bold | Modifier::Italic => {}
-            Modifier::CornerRadius(r)    => radius = Some(ctx.px(*r)),
-            Modifier::Opacity(o)         => opacity = Some(*o),
-            Modifier::Frame { width: w, height: h, max_width_infinity, max_height_infinity } => {
-                width  = w.map(|v| ctx.px(v));
+            Modifier::Background(c) | Modifier::Fill(c) => bg = Some(ctx.resolve_color(c)),
+            Modifier::Padding(p) => pad = Some(p),
+            Modifier::CornerRadius(r) => radius = Some(ctx.px(*r)),
+            Modifier::Opacity(o) if !is_color_view => opacity = Some(*o),
+            Modifier::Frame {
+                width: w,
+                height: h,
+                max_width_infinity,
+                max_height_infinity,
+            } => {
+                width = w.map(|v| ctx.px(v));
                 height = h.map(|v| ctx.px(v));
                 max_w_fill = *max_width_infinity;
                 max_h_fill = *max_height_infinity;
             }
-            // New modifiers for Phase 1 - handle in apply_modifiers where applicable
-            Modifier::Fill(c) => bg = Some(ctx.resolve_color(c)),
-            Modifier::Stroke { color, line_width: _ } => {
-                // Stroke is handled in render_kind for shapes
+            Modifier::Stroke { color, line_width } => {
+                stroke = Some((ctx.resolve_color(color), ctx.px(*line_width)));
             }
-            Modifier::Shadow { .. } | Modifier::Overlay(_) => {
-                // These are handled in render_kind per-view
+            Modifier::Shadow { color, radius: sr, x, y } => {
+                shadow_opt = Some(Shadow {
+                    color: ctx.resolve_color(color),
+                    offset: Vector::new(ctx.px(*x), ctx.px(*y)),
+                    blur_radius: ctx.px(*sr),
+                });
             }
-            Modifier::FontWeight(_)
-            | Modifier::MultilineTextAlignment(_)
-            | Modifier::NavigationTitle(_)
-            | Modifier::ImageScale(_)
-            | Modifier::ClipShape
-            | Modifier::AspectRatio(_)
-            | Modifier::Unknown(_) => {}
+            Modifier::Overlay(ov) => {
+                overlays.push(ov.as_ref());
+            }
+            _ => {}
         }
     }
 
-    // If none of the wrapping properties are set, return as-is to avoid
-    // adding a useless container layer every time.
-    let needs_wrap = fg.is_some() || bg.is_some() || pad.is_some()
-        || radius.is_some() || opacity.is_some()
-        || width.is_some() || height.is_some()
-        || max_w_fill || max_h_fill;
+    let needs_wrap = bg.is_some()
+        || pad.is_some()
+        || radius.is_some()
+        || opacity.is_some()
+        || width.is_some()
+        || height.is_some()
+        || max_w_fill
+        || max_h_fill
+        || stroke.is_some()
+        || shadow_opt.is_some();
 
-    if !needs_wrap {
-        // Still apply font size if set (requires re-rendering text — we can't
-        // retroactively change it here without re-visiting the tree).
-        // font_sz change is handled inline in render_kind via the modifier
-        // scan that happens before this call if we ever factor it out.
-        // For now, ignore font_sz here (it's applied by the font modifier pass
-        // in a future iteration).
-        let _ = font_sz;
-        return el;
+    let mut out: Element<'a, Message> = if !needs_wrap {
+        let _ = fg;
+        el
+    } else {
+        let padding_val = pad.map(|p| Padding {
+            top: p.top.map(|v| ctx.px(v)).unwrap_or(0.0),
+            right: p.trailing.map(|v| ctx.px(v)).unwrap_or(0.0),
+            bottom: p.bottom.map(|v| ctx.px(v)).unwrap_or(0.0),
+            left: p.leading.map(|v| ctx.px(v)).unwrap_or(0.0),
+        });
+
+        let opacity_v = opacity.unwrap_or(1.0);
+        let bg_col = bg.map(|c| {
+            Background::Color(Color {
+                a: c.a * opacity_v,
+                ..c
+            })
+        });
+
+        let mut c = container(el);
+
+        if let Some(padding) = padding_val {
+            c = c.padding(padding);
+        }
+
+        if max_w_fill || width.is_some() {
+            c = c.width(if max_w_fill {
+                Length::Fill
+            } else {
+                Length::Fixed(width.unwrap_or(0.0))
+            });
+        } else if matches!(node.kind, ViewKind::RoundedRectangle { .. } | ViewKind::Rectangle) {
+            c = c.width(Length::Fill);
+        }
+
+        if max_h_fill || height.is_some() {
+            c = c.height(if max_h_fill {
+                Length::Fill
+            } else {
+                Length::Fixed(height.unwrap_or(0.0))
+            });
+        }
+
+        let r = radius.unwrap_or(0.0);
+        let (border_col, border_w) = stroke.unwrap_or((Color::TRANSPARENT, 0.0));
+        let sh = shadow_opt.unwrap_or_default();
+
+        c = c.style(move |_| container::Style {
+            background: bg_col,
+            border: Border {
+                radius: r.into(),
+                width: border_w,
+                color: border_col,
+            },
+            shadow: sh,
+            ..container::Style::default()
+        });
+
+        if r > 0.0 {
+            c = c.clip(true);
+        }
+
+        c.into()
+    };
+
+    for ov in overlays {
+        let overlay_el = container(render_node(ov, ctx, parent_axis))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center);
+        out = stack([out, overlay_el.into()]).into();
     }
 
-    let padding_val = pad.map(|p| Padding {
-        top: p.top.map(|v| ctx.px(v)).unwrap_or(0.0),
-        right: p.trailing.map(|v| ctx.px(v)).unwrap_or(0.0),
-        bottom: p.bottom.map(|v| ctx.px(v)).unwrap_or(0.0),
-        left: p.leading.map(|v| ctx.px(v)).unwrap_or(0.0),
-    });
-
-    let opacity_v = opacity.unwrap_or(1.0);
-    let bg_col = bg.map(|c| Background::Color(Color { a: c.a * opacity_v, ..c }));
-    let fg_col = fg.unwrap_or(ctx.default_fg());
-    let _ = fg_col; // applied to text via inner pass
-
-    let mut c = container(el);
-
-    if let Some(padding) = padding_val {
-        c = c.padding(padding);
-    }
-
-    if max_w_fill || width.is_some() {
-        c = c.width(if max_w_fill { Length::Fill } else { Length::Fixed(width.unwrap_or(0.0)) });
-    }
-    if max_h_fill || height.is_some() {
-        c = c.height(if max_h_fill { Length::Fill } else { Length::Fixed(height.unwrap_or(0.0)) });
-    }
-
-    let r = radius.unwrap_or(0.0);
-    c = c.style(move |_| container::Style {
-        background: bg_col,
-        border: Border {
-            radius: r.into(),
-            ..Border::default()
-        },
-        ..container::Style::default()
-    });
-
-    c.into()
+    out
 }
 
 // ─── SF Symbols mapping ───────────────────────────────────────────────────────
@@ -624,6 +933,7 @@ fn sf_symbol_char(name: &str) -> &'static str {
         "house"              | "house.fill"             => "⌂",
         "person"             | "person.fill"            => "👤",
         "person.circle"      | "person.circle.fill"     => "👤",
+        "person.crop.circle" | "person.crop.circle.fill"=> "👤",
         "gear"               | "gearshape"              => "⚙",
         "gearshape.fill"                                => "⚙",
         "magnifyingglass"                               => "🔍",
@@ -637,10 +947,11 @@ fn sf_symbol_char(name: &str) -> &'static str {
         "trash"              | "trash.fill"             => "🗑",
         "folder"             | "folder.fill"            => "📁",
         "doc"                | "doc.fill"               => "📄",
-        "plus"               | "plus.circle"            => "＋",
-        "minus"              | "minus.circle"           => "－",
-        "xmark"              | "xmark.circle"           => "✕",
-        "checkmark"          | "checkmark.circle"       => "✓",
+        "plus"               | "plus.circle" | "plus.circle.fill" => "＋",
+        "minus"              | "minus.circle" | "minus.circle.fill" => "－",
+        "xmark"              | "xmark.circle" | "xmark.circle.fill" => "✕",
+        "checkmark"          | "checkmark.circle" | "checkmark.circle.fill" => "✓",
+        "circle"             | "circle.fill"            => "○",
         "arrow.left"                                    => "←",
         "arrow.right"                                   => "→",
         "arrow.up"                                      => "↑",
@@ -721,7 +1032,7 @@ fn render_sf_symbol<'a>(
 
 // ─── Unsupported placeholder ──────────────────────────────────────────────────
 
-fn render_unsupported<'a>(name: &str, ctx: Ctx) -> Element<'a, Message> {
+fn render_unsupported<'a>(name: &str, ctx: Ctx<'_>) -> Element<'a, Message> {
     let label = format!("Unsupported: {name}");
     container(
         text(label)

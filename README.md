@@ -2,7 +2,7 @@
 
 Editor de código de escritorio con interfaz inspirada en **Xcode**, pensado para escribir proyectos **SwiftUI**. Está hecho en **Rust** con [`iced`](https://iced.rs) 0.14, es nativo y no usa Electron.
 
-> **Estado:** prototipo en desarrollo (`v0.1.0`). La interfaz y el editor ya son usables; el *build* de proyectos Xcode, el autocompletado y la vista previa real de SwiftUI todavía **no** están implementados (ver [Limitaciones](#limitaciones-conocidas)).
+> **Estado:** prototipo en desarrollo (`v0.1.0 beta`). El editor, la detección de proyectos, la barra superior con menú desplegable y el simulador SwiftUI interactivo (parser/renderer propio aproximado) ya son usables; el *build* nativo de `.xcodeproj` con `xcodebuild` y el autocompletado LSP todavía están en desarrollo (ver [Limitaciones](#limitaciones-conocidas)).
 
 ---
 
@@ -18,16 +18,23 @@ Editor de código de escritorio con interfaz inspirada en **Xcode**, pensado par
 - Snippets de SwiftUI desde el menú contextual (*Insert SwiftUI View*, *Insert #Preview*).
 
 **Proyecto**
+- Pantalla de bienvenida renovada en dos paneles con lista de recientes y acceso directo a crear, clonar o abrir proyectos.
+- Detección automática del tipo de proyecto (`XcodeWorkspace`, `XcodeProject`, `SwiftPackage`, `Angular`, `Next.js`, `Node`, `Rust`, `Python` o carpeta local) y detección de uso de `SwiftUI`.
 - Asistente para crear proyectos nuevos (plantillas de App, Game, Framework, etc.) que genera la estructura `.xcodeproj` en disco.
-- Abrir carpetas o archivos, proyectos recientes y clonado de repositorios Git con progreso en tiempo real (también desde repos públicos de un usuario de GitHub).
-- Navegador lateral con filtro, *Open Quickly* y marcadores.
+- Clonado de repositorios Git con progreso en tiempo real (también desde repos públicos de un usuario de GitHub).
+- Navegador lateral translúcido con filtro, búsqueda en el proyecto, marcadores, historial de commits y panel de Issues.
 - Edición básica del `project.pbxproj`: bundle id, deployment target, versión y número de build.
 
-**Herramientas**
-- Terminal integrada con salida en vivo.
-- Botón *Run* que detecta el comando según el proyecto (`cargo run`, `npm start`, `swift run`, `python`, `node`, `sh`).
-- Estado de Git en el árbol de archivos, con *commit* y *push*.
-- Panel de vista previa (canvas) para archivos SwiftUI (ver limitaciones).
+**Interfaz y Barra Superior**
+- Barra superior unificada inspirada en IntelliJ IDEA / Android Studio New UI combinada con la línea visual de Xcode: menú hamburguesa de 4 líneas desplegable (`Ncode`, `File`, `Edit`, `View`, `Find`, `Navigate`, `Editor`, `Product`, `Debug`, `Integrate`, `Window`, `Help`), selector de proyecto/rama, selector de dispositivo destino / comando Run, controles `▶` / `■`, píldora central de estado y acceso rápido a búsqueda, terminal y preview.
+- Verificación automática de instalación de Swift al iniciar con aviso compacto e enlace directo de descarga.
+
+**Herramientas y Preview SwiftUI**
+- **Simulador SwiftUI interactivo en vivo** con parser y renderizador propios (`lexer → parser → ViewNode IR → iced`): soporta `VStack`, `HStack`, `ZStack`, `ScrollView`, `NavigationStack`, `Form`/`List`/`Section`, `LazyVGrid`, `ForEach` (rangos y arrays de structs), `Color`, `RoundedRectangle`, `Text`, `Image(systemName:)`, modificadores (`.padding`, `.background`, `.fill`, `.cornerRadius`, `.overlay`, `.shadow`, `.stroke`, `.foregroundStyle` con colores semánticos) y controles interactivos (`TextField`, `Toggle`, `Button`).
+- Selector de dispositivos Apple reales (`iPhone SE (3rd gen)`, `iPhone 15`, `iPhone 15 Pro`, `iPhone 15 Pro Max`, `iPhone 16 Pro`, `iPhone 16 Pro Max`, `iPad (10th gen)`, `iPad Pro 11"`, `iPad Pro 13"`) con barra de estado iOS, Dynamic Island / botón Home y alternancia de modo **Dark / Light** en el canvas.
+- Terminal integrada estilo oscuro con pestañas (*Problems*, *Output*, *Debug Console*, *Terminal*).
+- Botón *Run* que detecta el comando según el proyecto (`ng serve`, `npm run dev`, `npm start`, `cargo run`, `swift run`, `python`).
+- Estado de Git en el árbol de archivos, con inicialización, *commit* y *push*.
 
 **Ventana**
 - Barra de título propia sin decoraciones del sistema, esquinas redondeadas y sombra en Windows.
@@ -50,6 +57,8 @@ cargo run --release
 ```
 
 Para generar solo el binario: `cargo build --release` (queda en `target/release/ncode`).
+
+> **Nota en Windows:** si al ejecutar `cargo run` desde PowerShell aparece `linker 'link.exe' not found`, ejecuta desde *Developer PowerShell for VS* o carga primero el entorno de Visual Studio C++ (`vcvars64.bat`).
 
 ---
 
@@ -86,17 +95,23 @@ src/
 ├── assets.rs            # Iconos SVG e ícono de la ventana
 ├── templates.rs         # Plantillas del asistente de proyectos
 ├── services/
+│   ├── devices.rs       # Perfiles de dispositivos Apple para el simulador
 │   ├── dialogs.rs       # Selectores de archivos/carpetas (rfd)
 │   ├── git.rs           # Clonado y consulta a la API de GitHub
 │   ├── highlighter.rs   # Resaltado de Swift + fallback syntect
 │   ├── project_gen.rs   # Generación de proyectos Xcode en disco
-│   └── terminal.rs      # Ejecución de comandos, git status y pbxproj
+│   ├── project_kind.rs  # Detección de tipo de proyecto y SwiftUI
+│   ├── swift_env.rs     # Verificación de instalación de Swift al iniciar
+│   ├── terminal.rs      # Ejecución de comandos, git status, issues y pbxproj
+│   └── swiftui/         # Motor de preview SwiftUI (lexer, IR, parser, render)
 └── views/
     ├── welcome.rs       # Pantalla de bienvenida
     ├── clone_dialog.rs  # Diálogo de clonado
     ├── project_wizard.rs# Asistente de nuevo proyecto
-    ├── components.rs    # Componentes compartidos
-    └── ide/workspace.rs # Espacio de trabajo principal (editor, panel, canvas)
+    ├── components.rs    # Componentes compartidos (empty_state, controles)
+    └── ide/
+        ├── menu_bar.rs  # Barra de menú desplegable estilo IntelliJ / Xcode
+        └── workspace.rs # Espacio de trabajo principal (editor, canvas, terminal)
 ```
 
 Arquitectura: patrón *Elm* de `iced` (`State` → `Message` → `update` → `view`).
@@ -105,20 +120,20 @@ Arquitectura: patrón *Elm* de `iced` (`State` → `Message` → `update` → `v
 
 ## Limitaciones conocidas
 
-- **La vista previa (canvas) es una maqueta**: muestra un simulador de iPhone, pero **no renderiza** tu vista SwiftUI. Apple no ofrece una API pública para previews fuera de Xcode.
-- **Run no compila proyectos `.xcodeproj`**: solo reconoce `Cargo.toml`, `package.json`, `Package.swift` y scripts sueltos. Falta la integración con `xcodebuild` y `xcrun simctl`.
-- **Sin autocompletado ni errores en línea** (falta cliente SourceKit-LSP) y sin panel de *Issues*.
+- **La vista previa (canvas) es una aproximación propia**: el motor `swiftui/` parsea y renderiza un subconjunto amplio de vistas, modificadores y controles interactivos directamente en `iced`, pero no compila ni ejecuta el código Swift real con el compilador de Apple.
+- **Run no compila proyectos `.xcodeproj`**: ejecuta `swift run` en `Package.swift`, además de `Cargo.toml`, `package.json` (Angular/Next.js/Node) y `Python`. Falta la integración nativa con `xcodebuild` y `xcrun simctl` en macOS.
+- **Sin autocompletado ni diagnósticos semánticos en línea** (falta cliente SourceKit-LSP).
 - Los archivos nuevos que crees **no se añaden automáticamente al target** del `project.pbxproj`.
-- Las pestañas de ajustes del proyecto (*Signing*, *Build Settings*, etc.) son en gran parte interfaz sin datos reales.
-- Aún no hay barra de menús (*File*, *Edit*, *View*...), depuración ni ajustes de usuario.
+- Algunas pestañas de ajustes del proyecto (*Signing*, *Build Settings*, etc.) y acciones avanzadas del menú son placeholders.
 - Probado principalmente en Windows; el soporte en macOS y Linux no está verificado.
 
 ## Hoja de ruta
 
-- [ ] Barra de menús estilo Xcode
-- [ ] Build y Run reales con `xcodebuild` y el simulador
-- [ ] Panel de Issues con errores parseados
-- [ ] Cliente SourceKit-LSP
+- [x] Barra superior unificada con menú desplegable
+- [x] Detección de tipo de proyecto y verificación de Swift al iniciar
+- [x] Motor de preview SwiftUI aproximado con perfiles de iPhone/iPad y controles interactivos
+- [ ] Build y Run reales con `xcodebuild` y el simulador de macOS
+- [ ] Cliente SourceKit-LSP (autocompletado y errores en línea)
 - [ ] Gestión real de archivos dentro del `.xcodeproj`
 - [ ] Resaltado con tree-sitter
 - [ ] Detección de cambios externos en disco y ajustes de usuario
@@ -133,4 +148,6 @@ Arquitectura: patrón *Elm* de `iced` (`State` → `Message` → `update` → `v
 
 ## Licencia
 
-Por definir. Añade un archivo `LICENSE` (por ejemplo MIT o Apache-2.0) antes de publicar el repositorio.
+Este proyecto se distribuye bajo la **MIT License** — consulta el archivo [`LICENSE`](LICENSE) para más detalles.
+
+Copyright © 2026 Oscar M Alvarez G.

@@ -126,9 +126,19 @@ pub fn tokenize(src: &str, max_tokens: usize) -> Vec<Token> {
             if neg { i += 1; }
             let start = i;
             let mut is_float = false;
-            while i < len && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == '_') {
-                if chars[i] == '.' { is_float = true; }
-                i += 1;
+            while i < len {
+                if chars[i].is_ascii_digit() || chars[i] == '_' {
+                    i += 1;
+                } else if chars[i] == '.'
+                    && !is_float
+                    && i + 1 < len
+                    && chars[i + 1].is_ascii_digit()
+                {
+                    is_float = true;
+                    i += 1;
+                } else {
+                    break;
+                }
             }
             let raw: String = chars[start..i].iter().filter(|&&c| c != '_').collect();
             if is_float {

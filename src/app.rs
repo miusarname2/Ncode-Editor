@@ -446,8 +446,9 @@ pub struct IdeState {
     pub selected_device_idx: usize,
     pub device_picker_open: bool,
     pub swiftui_preview: Option<swiftui::ir::ParseResult>,
-    // Canvas appearance (dark/light mode)
+    // Canvas appearance (dark/light mode) & interactive preview state
     pub canvas_dark_mode: bool,
+    pub preview_state: swiftui::render::PreviewState,
 }
 
 impl IdeState {
@@ -588,6 +589,7 @@ impl IdeState {
             device_picker_open: false,
             swiftui_preview,
             canvas_dark_mode: true,
+            preview_state: swiftui::render::PreviewState::default(),
         }
     }
 
@@ -1465,6 +1467,10 @@ pub enum Message {
     IdeUndo,
     IdeRedo,
     IdeToggleCanvasAppearance,
+    // Interactive SwiftUI preview controls
+    IdePreviewToggle(String, bool),
+    IdePreviewTextChanged(String, String),
+    IdePreviewButtonTap(String),
 }
 
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -2551,6 +2557,15 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::IdeToggleCanvasAppearance => {
             state.ide.canvas_dark_mode = !state.ide.canvas_dark_mode;
+        }
+        Message::IdePreviewToggle(key, val) => {
+            state.ide.preview_state.toggles.insert(key, val);
+        }
+        Message::IdePreviewTextChanged(key, val) => {
+            state.ide.preview_state.text_fields.insert(key, val);
+        }
+        Message::IdePreviewButtonTap(label) => {
+            state.ide.preview_state.last_tap = Some(label);
         }
     }
 

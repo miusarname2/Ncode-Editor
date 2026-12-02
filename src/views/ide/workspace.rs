@@ -2666,85 +2666,171 @@ fn view_canvas_simulator(
     // Status bar text color (white for dark mode, black for light mode)
     let status_text_color = if state.ide.canvas_dark_mode { Color::WHITE } else { Color::BLACK };
 
-    // iOS Status Bar (inside safe_top area)
-    let status_bar = container(
-        row![
-            // Left: Time
-            text("9:41")
-                .size((11.0 * scale).max(8.0))
-                .font(theme::semibold_font())
-                .color(status_text_color),
-            space().width(Length::Fill),
-            // Center: Dynamic Island / Notch indicator (handled by notch-specific chrome)
-            space().width(Length::Fill),
-            // Right: Signal / WiFi / Battery
-            row![
-                text("5G")
-                    .size((9.0 * scale).max(7.0))
-                    .font(theme::semibold_font())
-                    .color(status_text_color),
-                space().width((4.0 * scale).max(2.0)),
-                // Battery icon (simplified)
-                container(space().width((22.0 * scale).max(14.0)).height((10.0 * scale).max(6.0)))
-                    .style(move |_theme| container::Style {
-                        border: Border {
-                            width: 1.0,
-                            radius: (2.0 * scale).max(1.0).into(),
-                            color: status_text_color,
-                        },
-                        ..container::Style::default()
-                    }),
-            ]
-            .spacing(0)
-            .align_y(Alignment::Center),
-        ]
-        .align_y(Alignment::Center)
-        .padding([0, (16.0 * scale).max(8.0) as u16]),
-    )
-    .height((profile.safe_top * scale).max(20.0))
-    .width(Length::Fill);
+    let signal_bars = row![
+        container(space().width((2.0 * scale).max(1.5)).height((4.0 * scale).max(2.5))).style(move |_| container::Style {
+            background: Some(Background::Color(status_text_color)),
+            border: border::rounded(1),
+            ..container::Style::default()
+        }),
+        container(space().width((2.0 * scale).max(1.5)).height((6.0 * scale).max(3.5))).style(move |_| container::Style {
+            background: Some(Background::Color(status_text_color)),
+            border: border::rounded(1),
+            ..container::Style::default()
+        }),
+        container(space().width((2.0 * scale).max(1.5)).height((8.0 * scale).max(4.5))).style(move |_| container::Style {
+            background: Some(Background::Color(status_text_color)),
+            border: border::rounded(1),
+            ..container::Style::default()
+        }),
+        container(space().width((2.0 * scale).max(1.5)).height((10.0 * scale).max(5.5))).style(move |_| container::Style {
+            background: Some(Background::Color(status_text_color)),
+            border: border::rounded(1),
+            ..container::Style::default()
+        }),
+    ]
+    .spacing((1.5 * scale).max(1.0))
+    .align_y(Alignment::End);
 
-    // Top notch / Dynamic Island / status area (below status bar)
-    let notch_chrome_el: Element<'_, Message> = match profile.notch {
-        Notch::DynamicIsland => {
-            let iw = (116.0 * scale).max(46.0);
-            let ih = (30.0 * scale).max(12.0);
-            container(space().width(iw).height(ih))
-                .style(move |_theme| container::Style {
-                    background: Some(Background::Color(Color::BLACK)),
-                    border: border::rounded(ih / 2.0),
+    let battery_icon = row![
+        container(
+            container(space().width((14.0 * scale).max(8.0)).height(Length::Fill)).style(
+                move |_theme| container::Style {
+                    background: Some(Background::Color(status_text_color)),
+                    border: border::rounded((1.5 * scale).max(1.0)),
                     ..container::Style::default()
-                })
-                .into()
+                },
+            ),
+        )
+        .width((21.0 * scale).max(14.0))
+        .height((10.5 * scale).max(6.5))
+        .padding(1.5)
+        .style(move |_theme| container::Style {
+            border: Border {
+                width: 1.0,
+                radius: (3.0 * scale).max(1.5).into(),
+                color: Color { a: 0.65, ..status_text_color },
+            },
+            ..container::Style::default()
+        }),
+        container(space().width((1.5 * scale).max(1.0)).height((4.0 * scale).max(2.5))).style(
+            move |_theme| container::Style {
+                background: Some(Background::Color(Color { a: 0.65, ..status_text_color })),
+                border: border::rounded(1),
+                ..container::Style::default()
+            },
+        ),
+    ]
+    .spacing(1)
+    .align_y(Alignment::Center);
+
+    let center_hardware_pill: Element<'_, Message> = match profile.notch {
+        Notch::DynamicIsland => {
+            let iw = (112.0 * scale).max(44.0);
+            let ih = (31.0 * scale).max(13.0);
+            let lens_sz = (9.0 * scale).max(4.0);
+            container(
+                row![
+                    space().width(Length::Fill),
+                    container(space().width(lens_sz).height(lens_sz)).style(move |_theme| {
+                        container::Style {
+                            background: Some(Background::Color(Color::from_rgb(0.08, 0.09, 0.14))),
+                            border: border::rounded(lens_sz / 2.0),
+                            ..container::Style::default()
+                        }
+                    }),
+                ]
+                .align_y(Alignment::Center)
+                .padding([0, (8.0 * scale).max(4.0) as u16]),
+            )
+            .width(iw)
+            .height(ih)
+            .align_y(iced::alignment::Vertical::Center)
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(Color::BLACK)),
+                border: Border {
+                    radius: (ih / 2.0).into(),
+                    width: 1.0,
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                },
+                ..container::Style::default()
+            })
+            .into()
         }
         Notch::Notch => {
-            let nw = (130.0 * scale).max(52.0);
+            let nw = (124.0 * scale).max(48.0);
             let nh = (22.0 * scale).max(10.0);
             container(space().width(nw).height(nh))
                 .style(move |_theme| container::Style {
                     background: Some(Background::Color(Color::BLACK)),
-                    border: border::rounded(border::bottom(nh / 2.0)),
+                    border: Border {
+                        radius: border::bottom(nh / 2.0),
+                        width: 1.0,
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                    },
                     ..container::Style::default()
                 })
                 .into()
         }
-        Notch::HomeButton | Notch::None => space().height((4.0 * scale).max(2.0)).into(),
+        Notch::HomeButton | Notch::None => space().width(0).height(0).into(),
     };
 
-    let top_chrome_el: Element<'_, Message> = column![status_bar, notch_chrome_el].into();
-
-    // Live SwiftUI AST rendering
-    let rendered_body: Element<'_, Message> = if let Some(ref parsed) = state.ide.swiftui_preview {
-        container(crate::services::swiftui::render::render(parsed, scale, state.ide.canvas_dark_mode))
+    // iOS Status Bar (inside safe_top area, well clear of curved screen corners)
+    let h_inset = match profile.notch {
+        Notch::DynamicIsland | Notch::Notch => (24.0 * scale).max(14.0),
+        _ => (14.0 * scale).max(8.0),
+    };
+    let top_pad = match profile.notch {
+        Notch::DynamicIsland => (6.0 * scale).max(3.0),
+        _ => 0.0,
+    };
+    let top_chrome_el: Element<'_, Message> = container(
+        row![
+            container(
+                text("9:41")
+                    .size((12.0 * scale).max(8.5))
+                    .font(theme::semibold_font())
+                    .color(status_text_color),
+            )
             .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Center)
-            .align_y(iced::alignment::Vertical::Center)
-            .padding([
-                (10.0 * scale).max(4.0) as u16,
-                (12.0 * scale).max(4.0) as u16,
-            ])
-            .into()
+            .align_x(iced::alignment::Horizontal::Left),
+            center_hardware_pill,
+            container(
+                row![
+                    signal_bars,
+                    space().width((4.0 * scale).max(2.0)),
+                    text("5G")
+                        .size((9.5 * scale).max(7.0))
+                        .font(theme::semibold_font())
+                        .color(status_text_color),
+                    space().width((4.0 * scale).max(2.0)),
+                    battery_icon,
+                ]
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right),
+        ]
+        .align_y(Alignment::Center)
+        .padding(padding::top(top_pad).left(h_inset).right(h_inset)),
+    )
+    .height((profile.safe_top * scale).max(22.0))
+    .width(Length::Fill)
+    .align_y(iced::alignment::Vertical::Center)
+    .into();
+
+    // Live SwiftUI AST rendering (full-bleed inside safe area, interactive controls)
+    let rendered_body: Element<'_, Message> = if let Some(ref parsed) = state.ide.swiftui_preview {
+        container(crate::services::swiftui::render::render(
+            parsed,
+            scale,
+            state.ide.canvas_dark_mode,
+            &state.ide.preview_state,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Center)
+        .into()
     } else {
         center(
             column![
@@ -2766,7 +2852,8 @@ fn view_canvas_simulator(
     let bottom_chrome_el: Element<'_, Message> = match profile.notch {
         Notch::HomeButton => {
             let btn_sz = (28.0 * scale).max(14.0);
-            column![
+            let chin_h = (profile.bezel * scale * 1.6).max(24.0);
+            container(
                 container(space().width(btn_sz).height(btn_sz)).style(move |_theme| {
                     container::Style {
                         border: Border {
@@ -2777,22 +2864,40 @@ fn view_canvas_simulator(
                         ..container::Style::default()
                     }
                 }),
-                space().height((6.0 * scale).max(4.0)),
-            ]
-            .align_x(Alignment::Center)
+            )
+            .width(Length::Fill)
+            .height(chin_h)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .style(|_theme| container::Style {
+                background: Some(Background::Color(Color::from_rgb(
+                    18.0 / 255.0,
+                    19.0 / 255.0,
+                    22.0 / 255.0,
+                ))),
+                ..container::Style::default()
+            })
             .into()
         }
         _ => {
             let ind_w = (120.0 * scale).max(48.0);
-            column![
-                container(space().width(ind_w).height(3.0)).style(|_theme| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.35))),
+            let ind_h = (profile.safe_bottom * scale).max(14.0);
+            let ind_color = if state.ide.canvas_dark_mode {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.35)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.28)
+            };
+            container(
+                container(space().width(ind_w).height(3.0)).style(move |_theme| container::Style {
+                    background: Some(Background::Color(ind_color)),
                     border: border::rounded(2),
                     ..container::Style::default()
                 }),
-                space().height((8.0 * scale).max(4.0)),
-            ]
-            .align_x(Alignment::Center)
+            )
+            .width(Length::Fill)
+            .height(ind_h)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
             .into()
         }
     };
@@ -2863,7 +2968,7 @@ fn view_canvas_simulator(
     .style(theme::action_row_style)
     .on_press(Message::IdeToggleCanvasAppearance);
 
-    let bottom_controls = row![
+    let mut bottom_row = row![
         row![
             svg(svg::Handle::from_memory(assets::ICON_PLAY_SVG))
                 .width(10)
@@ -2877,13 +2982,33 @@ fn view_canvas_simulator(
         ]
         .spacing(5)
         .align_y(Alignment::Center),
-        space().width(Length::Fill),
-        appearance_btn,
-        space().width(12),
-        text(format!("Line: {} Col: {}", line, col)).size(10.5).color(theme::TEXT_MUTED),
     ]
-    .align_y(Alignment::Center)
-    .padding(padding::left(12).right(12).top(4).bottom(6));
+    .align_y(Alignment::Center);
+
+    if let Some(ref tapped) = state.ide.preview_state.last_tap {
+        bottom_row = bottom_row
+            .push(space().width(8))
+            .push(
+                container(
+                    text(format!("Tapped: {tapped}"))
+                        .size(10)
+                        .color(theme::ACCENT_BLUE),
+                )
+                .padding([1, 6])
+                .style(|_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(26.0 / 255.0, 132.0 / 255.0, 1.0, 0.14))),
+                    border: border::rounded(4),
+                    ..container::Style::default()
+                }),
+            );
+    }
+
+    let bottom_controls = bottom_row
+        .push(space().width(Length::Fill))
+        .push(appearance_btn)
+        .push(space().width(12))
+        .push(text(format!("Line: {} Col: {}", line, col)).size(10.5).color(theme::TEXT_MUTED))
+        .padding(padding::left(12).right(12).top(4).bottom(6));
 
     container(
         column![

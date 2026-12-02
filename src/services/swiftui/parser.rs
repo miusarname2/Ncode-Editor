@@ -19,6 +19,10 @@ struct Parser {
     depth: usize,
     /// Simple variable table: name → value from let/var declarations.
     vars: std::collections::HashMap<String, IrValue>,
+    /// Array-of-struct variable table: name → Vec<field → IrValue>.
+    array_vars: std::collections::HashMap<String, Vec<std::collections::HashMap<String, IrValue>>>,
+    /// Most recently parsed `$binding` variable name (e.g. `"name"` from `$name`).
+    last_binding: Option<String>,
 }
 
 impl Parser {
@@ -30,6 +34,8 @@ impl Parser {
             had_error: false,
             depth: 0,
             vars: std::collections::HashMap::new(),
+            array_vars: std::collections::HashMap::new(),
+            last_binding: None,
         }
     }
 
@@ -172,7 +178,44 @@ impl Parser {
 
     // ── Value parser ──────────────────────────────────────────────────────
 
+    /// If followed by `.opacity(<float>)`, consumes it and multiplies `col.a`.
+    fn maybe_apply_color_opacity(&mut self, col: &mut IrColor) {
+        while self.peek() == Some(&Token::Dot) {
+            if matches!(self.peek_n(1), Some(Token::Ident(s)) if s == "opacity") {
+                self.eat(); // '.'
+                self.eat(); // 'opacity'
+                if self.peek() == Some(&Token::LParen) {
+                    let args = self.parse_arg_list();
+                    if let Some(alpha) = args.first().and_then(|a| a.1.as_f32()) {
+                        col.a = (col.a * alpha).clamp(0.0, 1.0);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
     fn parse_value(&mut self) -> IrValue {
+        let cond = self.parse_value_atom();
+        self.skip_ws();
+        if self.peek() == Some(&Token::Question) {
+            self.eat(); // '?'
+            let t_val = self.parse_value_atom();
+            self.skip_ws();
+            if self.eat_if(&Token::Colon) {
+                let f_val = self.parse_value_atom();
+                return if cond.as_bool().unwrap_or(false) {
+                    t_val
+                } else {
+                    f_val
+                };
+            }
+        }
+        cond
+    }
+
+    fn parse_value_atom(&mut self) -> IrValue {
         self.skip_ws();
         match self.peek() {
             Some(Token::StringLit(_)) => {
@@ -203,14 +246,23 @@ impl Parser {
                 };
                 IrValue::Bool(b)
             }
+            // `$bindingVar`
+            Some(Token::Other('$')) => {
+                self.eat(); // '$'
+                if let Some(name) = self.ident_str() {
+                    self.last_binding = Some(name.clone());
+                    self.vars.get(&name).cloned().unwrap_or(IrValue::Nil)
+                } else {
+                    IrValue::Nil
+                }
+            }
             // .someCase  or  Color.red
             Some(Token::Dot) => {
                 self.eat();
                 let case = self.ident_str().unwrap_or_default();
-                // might be Color(red:green:blue:) or similar — just grab the name
                 if self.peek() == Some(&Token::LParen) { self.skip_parens(); }
-                // try to interpret as color
-                if let Some(col) = IrColor::from_name(&case) {
+                if let Some(mut col) = IrColor::from_name(&case) {
+                    self.maybe_apply_color_opacity(&mut col);
                     IrValue::Color(col)
                 } else {
                     IrValue::Enum(String::new(), case)
@@ -218,36 +270,42 @@ impl Parser {
             }
             Some(Token::Ident(_)) => {
                 let name = self.ident_str().unwrap_or_default();
-                // variable reference?
-                if let Some(v) = self.vars.get(&name).cloned() {
-                    return v;
-                }
-                // `Color.red`, `Font.body`, etc.
+                // `Color.red`, `task.title`, `Font.body`, etc.
                 if self.peek() == Some(&Token::Dot) {
                     self.eat(); // dot
                     let case = self.ident_str().unwrap_or_default();
                     if name == "Color" {
-                        if let Some(col) = IrColor::from_name(&case) {
+                        if let Some(mut col) = IrColor::from_name(&case) {
                             if self.peek() == Some(&Token::LParen) { self.skip_parens(); }
+                            self.maybe_apply_color_opacity(&mut col);
                             return IrValue::Color(col);
                         }
+                    }
+                    let dotted = format!("{name}.{case}");
+                    if let Some(v) = self.vars.get(&dotted).cloned() {
+                        return v;
                     }
                     if self.peek() == Some(&Token::LParen) { self.skip_parens(); }
                     return IrValue::Enum(name, case);
                 }
-                // Handle ternary expression: condition ? trueVal : falseVal
-                if self.peek() == Some(&Token::Question) {
-                    self.eat(); // ?
-                    // Skip true value
-                    self.parse_value();
-                    // Skip :
-                    if self.peek() == Some(&Token::Colon) { self.eat(); }
-                    // Skip false value
-                    self.parse_value();
-                    return IrValue::Nil;
+                if let Some(v) = self.vars.get(&name).cloned() {
+                    return v;
                 }
                 if self.peek() == Some(&Token::LParen) { self.skip_parens(); }
-                // Could not evaluate: return Nil
+                IrValue::Nil
+            }
+            // Array literal `[ ... ]` — skip balanced brackets cleanly
+            Some(Token::LBracket) => {
+                self.eat();
+                let mut depth = 1i32;
+                while self.pos < self.tokens.len() && depth > 0 {
+                    match &self.tokens[self.pos] {
+                        Token::LBracket => depth += 1,
+                        Token::RBracket => depth -= 1,
+                        _ => {}
+                    }
+                    self.pos += 1;
+                }
                 IrValue::Nil
             }
             // Closure `{ … }` — skip entirely
@@ -739,17 +797,17 @@ impl Parser {
                 ViewNode::new(ViewKind::Button { label })
             }
             "TextField" => {
+                self.last_binding = None;
                 let args = self.parse_arg_list();
                 let placeholder = args.first()
                     .and_then(|a| a.1.as_str().map(str::to_owned))
                     .unwrap_or_else(|| "TextField".into());
-                let label = args.first()
-                    .and_then(|a| a.1.as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                // skip binding arg
-                ViewNode::new(ViewKind::TextField { label, placeholder })
+                let label = placeholder.clone();
+                let key = self.last_binding.take().unwrap_or_else(|| placeholder.clone());
+                ViewNode::new(ViewKind::TextField { label, placeholder, key })
             }
             "Toggle" => {
+                self.last_binding = None;
                 let args = self.parse_arg_list();
                 let label = args.iter()
                     .find(|(l, _)| l.is_empty() || l == "label")
@@ -759,8 +817,9 @@ impl Parser {
                     .find(|(l, _)| l == "isOn")
                     .and_then(|(_, v)| v.as_bool())
                     .unwrap_or(false);
+                let key = self.last_binding.take().unwrap_or_else(|| label.clone());
                 if self.peek() == Some(&Token::LBrace) { self.skip_block(); }
-                ViewNode::new(ViewKind::Toggle { label, value })
+                ViewNode::new(ViewKind::Toggle { label, value, key })
             }
             "Label" => {
                 let args = self.parse_arg_list();
@@ -849,15 +908,26 @@ impl Parser {
             "LazyVGrid" => {
                 let mut columns = Vec::new();
                 if self.peek() == Some(&Token::LParen) {
-                    let args = self.parse_arg_list();
-                    // columns: [GridItem(.flexible()), GridItem(.flexible())]
-                    for (_, val) in args {
-                        if let IrValue::Enum(_, case) = &val {
-                            if case == "flexible" {
-                                columns.push(GridItem { flexible: true, min_size: None, max_size: None });
+                    self.eat(); // '('
+                    let mut depth = 1i32;
+                    while self.pos < self.tokens.len() && depth > 0 {
+                        match &self.tokens[self.pos] {
+                            Token::LParen => depth += 1,
+                            Token::RParen => depth -= 1,
+                            Token::Ident(s) if s == "GridItem" => {
+                                columns.push(GridItem {
+                                    flexible: true,
+                                    min_size: None,
+                                    max_size: None,
+                                });
                             }
+                            _ => {}
                         }
+                        self.pos += 1;
                     }
+                }
+                if columns.is_empty() {
+                    columns.push(GridItem { flexible: true, min_size: None, max_size: None });
                 }
                 let children = self.parse_view_builder();
                 let mut node = ViewNode::new(ViewKind::LazyVGrid { columns });
@@ -980,9 +1050,10 @@ impl Parser {
 
     fn parse_foreach(&mut self) -> Option<ViewNode> {
         self.eat_if_ident("ForEach");
+        let mut array_var_name: Option<String> = None;
         let count = if self.peek() == Some(&Token::LParen) {
             self.eat(); // (
-            // Check what's inside: could be `0..<N`, `0...N`, an array variable, or array literal
+            self.skip_ws();
             let count = if matches!(self.peek(), Some(Token::IntLit(_))) {
                 // Range case: 0..<N or 0...N
                 let start = match self.peek() {
@@ -1001,56 +1072,93 @@ impl Parser {
                         _ => 3,
                     }
                 } else {
-                    // Just a single number? Unlikely for ForEach, default to 3
                     3
                 }
+            } else if matches!(self.peek(), Some(Token::Ident(_))) {
+                let ident = self.ident_str().unwrap_or_default();
+                let n = self.array_vars.get(&ident).map(|v| v.len());
+                array_var_name = Some(ident);
+                self.skip_parens_inner();
+                n.unwrap_or(3)
             } else {
-                // Array variable (Ident), array literal [..], or other - skip parens and default to 3
                 self.skip_parens_inner();
                 3
             };
             self.eat_if(&Token::RParen);
-            count.min(20) // cap repetitions
-        } else { 3 };
-
-        // skip optional `id:` label
-        if self.peek() == Some(&Token::LBrace)
-            && !matches!(self.peek_n(1), Some(Token::Ident(_))) {
-            // closure with binding: `{ item in … }` — skip binding header
-        }
-
-        let raw_children = if self.peek() == Some(&Token::LBrace) {
-            self.eat(); // {
-            // skip `item in` binding
-            if matches!(self.peek(), Some(Token::Ident(_)))
-                && matches!(self.peek_n(1), Some(Token::Ident(s)) if s == "in")
-            {
-                self.eat(); self.eat(); // id, in
-            }
-            let mut kids = Vec::new();
-            loop {
-                self.skip_ws();
-                match self.peek() {
-                    None | Some(Token::RBrace) => break,
-                    _ => {
-                        if let Some(c) = self.parse_view() { kids.push(c); }
-                        else { self.eat(); }
-                    }
-                }
-            }
-            self.eat_if(&Token::RBrace);
-            kids
+            count.min(20)
         } else {
-            Vec::new()
+            3
         };
 
-        // Repeat children `count` times
+        if self.peek() != Some(&Token::LBrace) {
+            return Some(ViewNode::new(ViewKind::ForEach { count }));
+        }
+        self.eat(); // {
+        let mut loop_var: Option<String> = None;
+        if matches!(self.peek(), Some(Token::Ident(_)))
+            && matches!(self.peek_n(1), Some(Token::Ident(s)) if s == "in")
+        {
+            loop_var = self.ident_str();
+            self.eat(); // 'in'
+        }
+
+        // If iterating a known array of struct items, re-parse the body once per item
+        // with `<loop_var>.<field>` bound in `self.vars`.
+        if let (Some(arr_name), Some(lvar)) = (&array_var_name, &loop_var)
+            && let Some(items) = self.array_vars.get(arr_name).cloned()
+            && !items.is_empty()
+        {
+            let body_start = self.pos;
+            let mut body_end = body_start;
+            let mut children = Vec::new();
+            for item in items.iter().take(20) {
+                self.pos = body_start;
+                for (field, val) in item {
+                    self.vars.insert(format!("{lvar}.{field}"), val.clone());
+                }
+                loop {
+                    self.skip_ws();
+                    match self.peek() {
+                        None | Some(Token::RBrace) => break,
+                        _ => {
+                            if let Some(c) = self.parse_view() {
+                                children.push(c);
+                            } else {
+                                self.eat();
+                            }
+                        }
+                    }
+                }
+                body_end = self.pos;
+                for field in item.keys() {
+                    self.vars.remove(&format!("{lvar}.{field}"));
+                }
+            }
+            self.pos = body_end;
+            self.eat_if(&Token::RBrace);
+            let mut node = ViewNode::new(ViewKind::ForEach { count: items.len() });
+            node.children = children;
+            return Some(node);
+        }
+
+        let mut raw_children = Vec::new();
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                None | Some(Token::RBrace) => break,
+                _ => {
+                    if let Some(c) = self.parse_view() { raw_children.push(c); }
+                    else { self.eat(); }
+                }
+            }
+        }
+        self.eat_if(&Token::RBrace);
+
         let mut children = Vec::new();
         for i in 0..count {
             for c in &raw_children {
                 let mut dup = c.clone();
-                // Replace Text content with index if it was a placeholder
-                patch_foreach_index(&mut dup, i);
+                patch_foreach_index(&mut dup, loop_var.as_deref(), i);
                 children.push(dup);
             }
         }
@@ -1076,7 +1184,7 @@ impl Parser {
     // ── Variable declarations ─────────────────────────────────────────────
 
     fn try_parse_var_decl(&mut self) -> bool {
-        // `let name = value` or `var name = value` (simple, no type annotation)
+        // `let name = value` or `var name = value`
         if !matches!(self.peek(), Some(Token::Ident(s)) if s == "let" || s == "var") {
             return false;
         }
@@ -1088,9 +1196,7 @@ impl Parser {
         };
         // optional `: Type`
         if self.eat_if(&Token::Colon) {
-            // skip type name
             self.ident_str();
-            // skip generics <...>
             if self.peek() == Some(&Token::Lt) {
                 self.eat();
                 while self.peek() != Some(&Token::Gt) && self.peek().is_some() { self.eat(); }
@@ -1100,6 +1206,39 @@ impl Parser {
         if !self.eat_if(&Token::Eq) {
             self.pos = saved;
             return false;
+        }
+        self.skip_ws();
+        if self.peek() == Some(&Token::LBracket) {
+            // Array literal of structs: `[Task(title: "...", done: true), ...]`
+            self.eat(); // '['
+            let mut items = Vec::new();
+            while self.peek() != Some(&Token::RBracket) && self.peek().is_some() {
+                self.skip_ws();
+                if matches!(self.peek(), Some(Token::Ident(_))) {
+                    self.ident_str(); // struct name
+                    if self.peek() == Some(&Token::LParen) {
+                        let args = self.parse_arg_list();
+                        let mut map = std::collections::HashMap::new();
+                        for (label, val) in args {
+                            if !label.is_empty() {
+                                map.insert(label, val);
+                            }
+                        }
+                        if !map.is_empty() {
+                            items.push(map);
+                        }
+                    }
+                } else {
+                    self.eat();
+                }
+                self.eat_if(&Token::Comma);
+            }
+            self.eat_if(&Token::RBracket);
+            if !items.is_empty() {
+                self.array_vars.insert(name, items);
+                return true;
+            }
+            return true;
         }
         let val = self.parse_value();
         self.vars.insert(name, val);
@@ -1196,14 +1335,52 @@ impl Parser {
 
 // ─── Patch helper for ForEach ─────────────────────────────────────────────────
 
-fn patch_foreach_index(node: &mut ViewNode, idx: usize) {
+fn eval_interpolated_index(text: &str, loop_var: Option<&str>, idx: usize) -> String {
+    let Some(var) = loop_var else {
+        return text.to_string();
+    };
+    let exact = format!("\\({var})");
+    let mut out = text.replace(&exact, &idx.to_string());
+
+    // Handle `\(var + N)` or `\(var - N)`
+    let prefix = format!("\\({var}");
+    while let Some(start) = out.find(&prefix) {
+        let rest = &out[start + prefix.len()..];
+        let Some(end_rel) = rest.find(')') else { break };
+        let expr = rest[..end_rel].trim();
+        let replaced = if let Some(n_str) = expr.strip_prefix('+') {
+            n_str.trim().parse::<usize>().ok().map(|n| (idx + n).to_string())
+        } else if let Some(n_str) = expr.strip_prefix('-') {
+            n_str.trim().parse::<usize>().ok().map(|n| idx.saturating_sub(n).to_string())
+        } else if expr.is_empty() {
+            Some(idx.to_string())
+        } else {
+            None
+        };
+        if let Some(val) = replaced {
+            out.replace_range(start..start + prefix.len() + end_rel + 1, &val);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn patch_foreach_index(node: &mut ViewNode, loop_var: Option<&str>, idx: usize) {
     if let ViewKind::Text { content } = &mut node.kind {
         if content.is_empty() {
             *content = idx.to_string();
+        } else {
+            *content = eval_interpolated_index(content, loop_var, idx);
+        }
+    }
+    for m in &mut node.modifiers {
+        if let Modifier::Overlay(ov) = m {
+            patch_foreach_index(ov, loop_var, idx);
         }
     }
     for child in &mut node.children {
-        patch_foreach_index(child, idx);
+        patch_foreach_index(child, loop_var, idx);
     }
 }
 
@@ -1603,5 +1780,50 @@ var body: some View {
             node.children.iter().any(find_roundedrect)
         }
         assert!(find_roundedrect(&r.root), "v2 should contain RoundedRectangle");
+    }
+
+    #[test]
+    fn v2_resolves_grid_columns_toggle_tasks_and_overlay_indices() {
+        let r = parse_fixture("v2");
+
+        fn collect_texts(node: &ViewNode, out: &mut Vec<String>) {
+            if let ViewKind::Text { content } = &node.kind {
+                out.push(content.clone());
+            }
+            for m in &node.modifiers {
+                if let Modifier::Overlay(ov) = m {
+                    collect_texts(ov, out);
+                }
+            }
+            for c in &node.children {
+                collect_texts(c, out);
+            }
+        }
+
+        fn find_grid_cols(node: &ViewNode) -> Option<usize> {
+            if let ViewKind::LazyVGrid { columns } = &node.kind {
+                return Some(columns.len());
+            }
+            node.children.iter().find_map(find_grid_cols)
+        }
+
+        fn find_toggle(node: &ViewNode) -> Option<(bool, String)> {
+            if let ViewKind::Toggle { value, key, .. } = &node.kind {
+                return Some((*value, key.clone()));
+            }
+            node.children.iter().find_map(find_toggle)
+        }
+
+        assert_eq!(find_grid_cols(&r.root), Some(2), "LazyVGrid should have 2 columns");
+        assert_eq!(find_toggle(&r.root), Some((true, "isOn".into())));
+
+        let mut texts = Vec::new();
+        collect_texts(&r.root, &mut texts);
+        assert!(texts.contains(&"Revisar PR".into()), "texts: {texts:?}");
+        assert!(texts.contains(&"Desplegar".into()), "texts: {texts:?}");
+        assert!(texts.contains(&"Escribir tests".into()), "texts: {texts:?}");
+        for expected in ["1", "2", "3", "4"] {
+            assert!(texts.contains(&expected.into()), "missing overlay '{expected}' in {texts:?}");
+        }
     }
 }

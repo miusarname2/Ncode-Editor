@@ -357,8 +357,8 @@ pub enum ViewKind {
     Text      { content: String },
     Image     { system_name: String },
     Button    { label: String },
-    TextField { label: String, placeholder: String },
-    Toggle    { label: String, value: bool },
+    TextField { label: String, placeholder: String, key: String },
+    Toggle    { label: String, value: bool, key: String },
     Label     { title: String, system_image: String },
     ProgressView { value: Option<f32>, label: Option<String> },
     // Color view (Phase 1: Color.x / Color.x.opacity(n))
